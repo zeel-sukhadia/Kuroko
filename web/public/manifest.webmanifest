@@ -1,6 +1,6 @@
 {
-  "name": "Bolo — Multilingual Calling Agent",
-  "short_name": "Bolo",
+  "name": "Kuroko — Multilingual Calling Agent",
+  "short_name": "Kuroko",
   "description": "Tell it what you need in your language. It calls, asks the right questions, and reports back.",
   "start_url": "/",
   "display": "standalone",

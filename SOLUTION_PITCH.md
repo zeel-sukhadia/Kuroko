@@ -1,10 +1,10 @@
-# Bolo — One-Page Solution Pitch
+# Kuroko — One-Page Solution Pitch
 ### *Autonomous Multilingual Voice Calling Agent for Real-World Task Execution*
 
 ---
 
 ### Executive Summary
-**Bolo** is a goal-driven, multilingual AI voice calling agent engineered to eliminate language barriers and everyday coordination friction across India. A user speaks a real-world request in their mother tongue (e.g., *"Find out when the bus reaches my stop"* or *"Check if my package will arrive today"*). Bolo plans the facts it needs, places a call (simulated today, real calls are next), converses fluently in the recipient's preferred regional language, intelligently clarifies ambiguities, verifies details with read-backs, and reports verified facts back to the requester in their language.
+**Kuroko** is a goal-driven, multilingual AI voice calling agent engineered to eliminate language barriers and everyday coordination friction across India. A user speaks a real-world request in their mother tongue (e.g., *"Find out when the bus reaches my stop"* or *"Check if my package will arrive today"*). Kuroko plans the facts it needs, places a call (simulated today, real calls are next), converses fluently in the recipient's preferred regional language, intelligently clarifies ambiguities, verifies details with read-backs, and reports verified facts back to the requester in their language.
 
 ---
 
@@ -16,7 +16,7 @@
 ---
 
 ### The Solution: Goal-Driven Voice Autonomy
-Bolo replaces brittle scripts with a universal, adaptive task engine built on **Sarvam AI**:
+Kuroko replaces brittle scripts with a universal, adaptive task engine built on **Sarvam AI**:
 1. **Adaptive Dialogue & Clarification:** Dynamically plans required facts, detects vague or conflicting replies, and asks targeted follow-ups (e.g., *"Nearby? Approximately how many minutes?"*). Categorizes facts with evidence quotes as `confirmed`, `estimate`, `uncertain`, or `refused`.
 2. **Deterministic Safety ("Model Proposes, Code Decides"):** AI outputs are constrained to strict Pydantic schemas. State transitions, call placement, and commitment gates are enforced deterministically by the task engine.
 3. **Human-in-the-Loop Governance:** Financial commitments, bookings, sensitive data disclosure, or policy thresholds trigger a cryptographic one-time action approval (`SHA-256`) gate.

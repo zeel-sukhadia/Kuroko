@@ -1,8 +1,10 @@
-# Bolo: a multilingual AI calling agent, built on Sarvam AI
+# Kuroko: a multilingual AI calling agent, built on Sarvam AI
 
-**You speak your language. Bolo speaks theirs.** Built for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon), December 2026.
+**You speak your language. Kuroko speaks theirs.** Built for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon), December 2026.
 
-You tell Bolo what you need, in your own language. It works out the goal and the facts it has to collect. It phones the right person and speaks their language. When an answer is vague or contradictory, it asks a follow-up. It reads the answers back to confirm them, then reports to you in your language and says clearly which facts are confirmed, which are estimates and which are still unanswered.
+**Why the name?** In Japanese theatre, a *kuroko* (黒子) is the stagehand dressed in black who makes the show work without being noticed. Kuroko does the same for your phone calls.
+
+You tell Kuroko what you need, in your own language. It works out the goal and the facts it has to collect. It phones the right person and speaks their language. When an answer is vague or contradictory, it asks a follow-up. It reads the answers back to confirm them, then reports to you in your language and says clearly which facts are confirmed, which are estimates and which are still unanswered.
 
 It's a goal-driven task engine, not a script for one scenario. Asking a bus conductor about an arrival time, checking a delivery with a supplier and confirming an appointment with a clinic all go through the same code path.
 
@@ -17,12 +19,12 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 
 ## Sarvam products used
 
-| Product | What it does in Bolo | Code |
+| Product | What it does in Kuroko | Code |
 |---|---|---|
 | **Saaras** (`saaras:v4`) | Hears your spoken request, and the other person's replies | `backend/app/sarvam.py`: `transcribe` |
 | **Sarvam 105B** (`sarvam-105b`) | Plans the call and judges every answer, with reasoning on and strict JSON output | `backend/app/llm.py`: `ask_json` |
-| **Sarvam 105B** (`sarvam-105b-conversations`) | Writes what Bolo says next, and the final report | `backend/app/llm.py`: `ask_json` |
-| **Bulbul** (`bulbul:v3`) | Speaks Bolo's lines and reads you the result, in 11 languages | `backend/app/sarvam.py`: `synthesize` |
+| **Sarvam 105B** (`sarvam-105b-conversations`) | Writes what Kuroko says next, and the final report | `backend/app/llm.py`: `ask_json` |
+| **Bulbul** (`bulbul:v3`) | Speaks Kuroko's lines and reads you the result, in 11 languages | `backend/app/sarvam.py`: `synthesize` |
 | **Mayura** (`mayura:v1`) | English subtitles on the demo screen | `backend/app/sarvam.py`: `to_english` |
 
 **Languages:** Hindi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Punjabi, Odia and English.
@@ -418,7 +420,7 @@ An approval covers the exact action: the phone number, goal, language, the quest
 
 ---
 
-## How Bolo uses the Sarvam APIs
+## How Kuroko uses the Sarvam APIs
 
 Checked against [docs.sarvam.ai](https://docs.sarvam.ai) in December 2026. All calls go to `https://api.sarvam.ai` with one `api-subscription-key`.
 
@@ -426,10 +428,10 @@ Checked against [docs.sarvam.ai](https://docs.sarvam.ai) in December 2026. All c
 |---|---|
 | `POST /speech-to-text` | `saaras:v4`, `mode=transcribe`, language set from the call. Clips up to 30 s, as WAV. |
 | `POST /v2/chat/completions` | `response_format: json_schema` with `strict: true`, built from the Pydantic models in `engine.py`. Planning runs with `reasoning_effort: medium` and judging with `low`. Everything spoken uses `sarvam-105b-conversations`, which doesn't reason. |
-| `POST /text-to-speech` | `bulbul:v3`, using Sarvam's recommended speaker for each language. Bolo's text is written to match the voice's grammatical gender. |
+| `POST /text-to-speech` | `bulbul:v3`, using Sarvam's recommended speaker for each language. Kuroko's text is written to match the voice's grammatical gender. |
 | `POST /translate` | `mayura:v1`, source language detected automatically, into English |
 
-- **Why `bulbul:v3` and not `v4-flash`:** Sarvam publishes a recommended voice of each gender for all 11 languages on v3. Bolo needs that, because its grammar has to match the voice.
+- **Why `bulbul:v3` and not `v4-flash`:** Sarvam publishes a recommended voice of each gender for all 11 languages on v3. Kuroko needs that, because its grammar has to match the voice.
 - **Failures are explained.** A rejected key, no credits left, a rate limit and a timeout each give a clear message in the app. Only errors that a retry can fix are retried.
 - **Nothing is faked.** If the key is missing, the API returns 503 with the reason. The offline `LLM_MODE=mock` tags every line it writes as simulated.
 

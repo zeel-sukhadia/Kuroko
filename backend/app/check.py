@@ -1,4 +1,4 @@
-"""Live check of every Sarvam model Bolo uses. Needs SARVAM_API_KEY and spends a few credits.
+"""Live check of every Sarvam model Kuroko uses. Needs SARVAM_API_KEY and spends a few credits.
 
     python -m app.check
 """

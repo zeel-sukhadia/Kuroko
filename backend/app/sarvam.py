@@ -13,7 +13,7 @@ from . import config
 
 STT_MODEL = "saaras:v4"
 # v3 rather than v4-flash: Sarvam publishes a recommended voice of each gender for all 11 languages on v3,
-# and the text Bolo writes has to agree grammatically with the gender of the voice that speaks it.
+# and the text Kuroko writes has to agree grammatically with the gender of the voice that speaks it.
 TTS_MODEL = "bulbul:v3"
 TRANSLATE_MODEL = "mayura:v1"
 
@@ -23,7 +23,7 @@ LANGUAGES = {
     "te-IN": "తెలుగు (Telugu)", "kn-IN": "ಕನ್ನಡ (Kannada)", "ml-IN": "മലയാളം (Malayalam)",
     "mr-IN": "मराठी (Marathi)", "bn-IN": "বাংলা (Bengali)", "pa-IN": "ਪੰਜਾਬੀ (Punjabi)", "od-IN": "ଓଡ଼ିଆ (Odia)",
 }
-# Sarvam's recommended speaker per language (Bulbul v3 best practices): female for Bolo ...
+# Sarvam's recommended speaker per language (Bulbul v3 best practices): female for Kuroko ...
 VOICES = {
     "en-IN": "ishita", "hi-IN": "priya", "gu-IN": "priya", "ta-IN": "ishita", "te-IN": "neha", "kn-IN": "neha",
     "ml-IN": "pooja", "mr-IN": "priya", "bn-IN": "roopa", "pa-IN": "roopa", "od-IN": "ritu",
