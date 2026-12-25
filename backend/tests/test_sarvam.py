@@ -113,7 +113,7 @@ def test_every_language_has_two_distinct_voices():
 
 
 def test_gender_rule_follows_the_voice():
-    assert "a female voice" in sarvam.gender_rule("gu-IN")          # Bolo
+    assert "a female voice" in sarvam.gender_rule("gu-IN")          # Kuroko
     contact = sarvam.gender_rule("gu-IN", sarvam.CONTACT_VOICES["gu-IN"])
     assert "a male voice" in contact and "female" not in contact    # demo contact
     assert sarvam.gender_rule("xx-XX") == ""

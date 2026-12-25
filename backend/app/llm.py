@@ -2,7 +2,7 @@
 
 Two variants of the model do two jobs (LLM_MODE=sarvam):
 - sarvam-105b, with reasoning on, plans the task and judges every answer.
-- sarvam-105b-conversations, tuned for live dialogue, writes what Bolo says out loud.
+- sarvam-105b-conversations, tuned for live dialogue, writes what Kuroko says out loud.
 LLM_MODE=mock returns labelled simulated output for offline development.
 The model only proposes; app.engine validates every output and makes every decision.
 """

@@ -23,7 +23,7 @@ from .db import (Approval, Contact, Notification, PushSubscription, Session, Ses
 from .sarvam import LANGUAGES, ProviderError
 
 log = logging.getLogger("api")
-app = FastAPI(title="Bolo: multilingual AI calling agent")
+app = FastAPI(title="Kuroko: multilingual AI calling agent")
 init_db()
 if config.LLM_MODE == "mock":
     log.warning("LLM_MODE=mock: model output is SIMULATED; Sarvam 105B is not called")

@@ -62,9 +62,9 @@ function Frame({ children, nav, meta }: { children: React.ReactNode; nav?: React
   return (
     <div className="shell">
       <header className="top">
-        <a className="brand" href="#/" aria-label="Bolo home">
+        <a className="brand" href="#/" aria-label="Kuroko home">
           <span className="brand-mark" aria-hidden><i className="c" /><i className="t" /><i className="s" /></span>
-          Bolo
+          Kuroko
         </a>
         {nav}
       </header>
@@ -108,7 +108,7 @@ function Auth({ onDone }: { onDone: (m: Me) => void }) {
     <section className="split">
       <div className="plane">
         <p className="eyebrow">Multilingual calling agent</p>
-        <h1 className="display">You speak your language. Bolo speaks theirs🗣️</h1>
+        <h1 className="display">You speak your language. Kuroko speaks theirs🗣️</h1>
         <p className="lede">Tell it what you need. The agent calls the person in their own language, asks follow-up questions when an answer is vague, and tells you what it learned. It asks before any call you haven't approved.</p>
       </div>
       <form className="plane plane-red stack" onSubmit={(e) => {

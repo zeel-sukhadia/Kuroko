@@ -290,8 +290,8 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
   const callStatus = phase === "ended" ? `Call ended · ${mmss(elapsed)}`
     : waiting ? `Waiting for ${human ? "your" : who + "'s"} reply · ${mmss(elapsed)}`
     : speaking === "pending" ? `${who} is speaking`
-    : speaking && speaking !== "summary" ? "Bolo is speaking"
-    : pending ? "Bolo is thinking…" : `Connected · ${mmss(elapsed)}`;
+    : speaking && speaking !== "summary" ? "Kuroko is speaking"
+    : pending ? "Kuroko is thinking…" : `Connected · ${mmss(elapsed)}`;
   const isEng = (code?: string | null) => !code || code.startsWith("en");
   const En = ({ text, langCode }: { text: string | null | undefined; langCode?: string | null }) => {
     if (!text || !en[text]) return null;
@@ -304,9 +304,9 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
   return (
     <div className="demo">
       <header className="demo-top">
-        <a className="brand" href="#/" aria-label="Back to Bolo">
+        <a className="brand" href="#/" aria-label="Back to Kuroko">
           <span className="brand-mark" aria-hidden><i className="c" /><i className="t" /><i className="s" /></span>
-          Bolo
+          Kuroko
         </a>
         <span className="state" data-tone="act">▲ Simulated call: no real phone call is placed</span>
         <button className="btn" style={{ marginLeft: "auto", minHeight: 40 }} onClick={reset}>Restart</button>
@@ -319,13 +319,13 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
             <>
               <fieldset className="demo-step">
                 <legend><b>1</b> Your language</legend>
-                <label className="field"><span className="small">Bolo will listen to you and report back in this language.</span>
+                <label className="field"><span className="small">Kuroko will listen to you and report back in this language.</span>
                   <select className="input" value={youLang} onChange={(e) => setYouLang(e.target.value)}>
                     {Object.entries(meta.languages).map(([c, n]) => <option key={c} value={c}>{n}</option>)}
                   </select></label>
               </fieldset>
               <fieldset className="demo-step">
-                <legend><b>2</b> What should Bolo find out?</legend>
+                <legend><b>2</b> What should Kuroko find out?</legend>
                 <div className="row" style={{ alignItems: "center" }}>
                   <VoiceButton language={youLang} onText={(t) => setRequest((r) => (r ? r + " " : "") + t)}
                     enabled={meta.sarvam_ready} label="Tap and speak" />
@@ -336,7 +336,7 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
                     lang={youLang.slice(0, 2)} placeholder="e.g. Ask the shop if my order has been sent, and when it will arrive" /></label>
               </fieldset>
               <fieldset className="demo-step">
-                <legend><b>3</b> Who should Bolo call?</legend>
+                <legend><b>3</b> Who should Kuroko call?</legend>
                 <div className="grid2">
                   <label className="field"><span>Their name</span>
                     <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Ravi" /></label>
@@ -347,7 +347,7 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
                   <select className="input" value={themLang} onChange={(e) => setThemLang(e.target.value)}>
                     {Object.entries(meta.languages).map(([c, n]) => <option key={c} value={c}>{n}</option>)}
                   </select>
-                  <span className="small">Bolo will talk to them only in this language.</span></label>
+                  <span className="small">Kuroko will talk to them only in this language.</span></label>
                 <label className="field"><span>Who answers the call?</span>
                   <select className="input" value={human ? "human" : "ai"} onChange={(e) => setHuman(e.target.value === "human")}>
                     <option value="human">Me (I reply by voice or text)</option>
@@ -356,8 +356,8 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
                   <span className="small">The call is simulated, but the replies can come from a real person.</span></label>
               </fieldset>
               <button className="btn btn-blue" disabled={busy || request.trim().length < 5 || badPhone} onClick={() => void start()}>
-                Send to Bolo <span className="arrow" aria-hidden>→</span></button>
-              {request.trim().length < 5 && <p className="small" style={{ margin: 0 }}>Tell Bolo what you need to continue.</p>}
+                Send to Kuroko <span className="arrow" aria-hidden>→</span></button>
+              {request.trim().length < 5 && <p className="small" style={{ margin: 0 }}>Tell Kuroko what you need to continue.</p>}
               {badPhone && <p className="small" style={{ margin: 0 }}>The phone number must be exactly 10 digits.</p>}
             </>
           ) : (
@@ -369,14 +369,14 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
               </div>
               {!reported && (dialing || phase === "live") && (
                 <p className="small">{human
-                  ? "Bolo is on the call. Reply as the person being called, in the call panel on the right."
-                  : "Bolo is on the call. You don't need to do anything."}</p>
+                  ? "Kuroko is on the call. Reply as the person being called, in the call panel on the right."
+                  : "Kuroko is on the call. You don't need to do anything."}</p>
               )}
               {needsYou && <DetailsPanel key={task.updated_at} task={task} meta={meta} youLang={youLang} busy={busy}
                 en={en} onSubmit={(b) => void answer(b)} />}
               {reported && task.result_summary && (
                 <div className="bubble" data-side="agent" data-speaking={speaking === "summary"}>
-                  <div className="who">Bolo's result for you, in {lang(task.requester_language)}</div>
+                  <div className="who">Kuroko's result for you, in {lang(task.requester_language)}</div>
                   <div className="said" lang={task.requester_language.slice(0, 2)}>{task.result_summary}</div>
                   <En text={task.result_summary} langCode={task.requester_language} />
                 </div>
@@ -386,7 +386,7 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
         </section>
 
         <section className="demo-col" aria-label="Agent">
-          <h2>Bolo agent</h2>
+          <h2>Kuroko agent</h2>
           <ol className="demo-steps">
             {STEPS.map(([label], i) => (
               <li key={label} data-at={step < 0 || i > step ? "todo" : i < step || finished ? "done" : "now"}>{label}</li>
@@ -419,7 +419,7 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
             </div>
           )}
           {needsYou && <div className="demo-card" style={{ background: "var(--dp-color-accent-secondary)" }}>
-            <div className="label">Paused: waiting for you</div>Bolo needs a detail from you before it can go on. Answer on the left.</div>}
+            <div className="label">Paused: waiting for you</div>Kuroko needs a detail from you before it can go on. Answer on the left.</div>}
           {task?.state === "FAILED" && !task.active_call && (
             <div className="demo-card"><StateTag state={task.state} /> <p className="small">{task.status_detail}</p></div>
           )}
@@ -442,7 +442,7 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
                   <svg viewBox="0 0 24 24" width="32" height="32" fill="#fff"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z" /></svg>
                 </div>
               )}
-              <div className="small dial-note">Simulated call · Bolo AI calls in {lang(callLang)}</div>
+              <div className="small dial-note">Simulated call · Kuroko AI calls in {lang(callLang)}</div>
             </div>
           ) : (
             <>
@@ -463,7 +463,7 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
                 </p>
                 {turns.map((t) => (
                   <div key={t.id} className="bubble" data-side={t.speaker === "agent" ? "agent" : "contact"} data-speaking={speaking === t.id}>
-                    <div className="who">{t.speaker === "agent" ? "Bolo (AI assistant)" : who}{t.intent === "clarify" ? " · follow-up" : ""}</div>
+                    <div className="who">{t.speaker === "agent" ? "Kuroko (AI assistant)" : who}{t.intent === "clarify" ? " · follow-up" : ""}</div>
                     <div className="said" lang={callLang.slice(0, 2)}>{t.text}</div>
                     <En text={t.text} langCode={t.language} />
                   </div>
@@ -500,8 +500,8 @@ export default function Demo({ meta }: { me: Me; meta: Meta }) {
         <div className="demo-end" role="dialog" aria-label="Demo finished">
           <div className="demo-card stack" style={{ maxWidth: 720, padding: 32 }}>
             <p className="eyebrow">What's next</p>
-            <h2 className="h2">In the real product, Bolo places this call over a real phone line.</h2>
-            <p>You spoke {lang(youLang)}. The other person heard {lang(callLang)}. Bolo asked a follow-up when the answer was vague, confirmed it, and reported back to you in your language.</p>
+            <h2 className="h2">In the real product, Kuroko places this call over a real phone line.</h2>
+            <p>You spoke {lang(youLang)}. The other person heard {lang(callLang)}. Kuroko asked a follow-up when the answer was vague, confirmed it, and reported back to you in your language.</p>
             <div className="row">
               <button className="btn btn-blue" onClick={reset}>Run again</button>
               <button className="btn" onClick={() => setEnd(false)}>Close</button>
@@ -534,7 +534,7 @@ function DetailsPanel({ task, meta, youLang, busy, en, onSubmit }: {
       e.preventDefault();
       onSubmit({ note: note.trim() || undefined, contact_phone: phone || undefined, recipient_language: rlang || undefined });
     }}>
-      <div className="label">{stuck ? "Bolo needs your help to continue" : "Bolo needs a little more from you"}</div>
+      <div className="label">{stuck ? "Kuroko needs your help to continue" : "Kuroko needs a little more from you"}</div>
       {stuck && task.status_detail && (
         <p className="small" style={{ margin: 0 }}>
           {task.status_detail}

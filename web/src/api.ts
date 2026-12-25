@@ -41,7 +41,7 @@ export class ApiError extends Error {
   constructor(public status: number, message: string, public retryable = false) { super(message); }
 }
 
-const TOKEN_KEY = "bolo_session_token";
+const TOKEN_KEY = "kuroko_session_token";
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
