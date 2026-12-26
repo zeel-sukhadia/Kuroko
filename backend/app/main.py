@@ -199,6 +199,7 @@ def meta():
             "vapid_public_key": config.VAPID_PUBLIC_KEY or None,
             "sarvam_ready": bool(config.SARVAM_API_KEY), "llm_mode": config.LLM_MODE,
             "models": {"stt": sarvam.STT_MODEL, "tts": sarvam.TTS_MODEL, "translate": sarvam.TRANSLATE_MODEL,
+                       "decide": sarvam.DECISION_MODEL,
                        "llm": llm.MODEL, "talk": llm.TALK_MODEL}}
 
 
@@ -276,7 +277,7 @@ def task_out(t: Task, full: bool = True) -> dict:
         return out
     active = engine.active_call(t)
     return {**out,
-            "required_info": [{k: i.get(k) for k in ("key", "description", "status", "value", "evidence")}
+            "required_info": [{k: i.get(k) for k in ("key", "description", "status", "value", "evidence", "confidence")}
                               for i in t.required_info],
             "missing_inputs": t.missing_inputs, "risk_flags": t.risk_flags,
             "pending_turn": bool(t.checkpoint.get("pending_turn")), "report": engine.call_report(t),
