@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Approval, Contact, FACT_LABEL, Me, Meta, Task, TaskState, api } from "./api";
 import CallPanel, { Answerer, AnswererPicker, Bubble, DialPhase, aiCanAnswer, loadAnswerer, ringback, saveAnswerer, useSubtitles, wait } from "./Call";
-import { ErrorNotice, Icon, ListenButton, PhoneInput, StateTag, VoiceButton, fmtTime, initials, useAction } from "./ui";
+import { ErrorNotice, Icon, ListenButton, PhoneInput, StateTag, VoiceButton, fmtTime, initials, mmss, useAction } from "./ui";
 
 const STEPS = ["Plan", "Your OK", "Call", "Report"];
 const STEP_OF: Record<TaskState, number> = {
@@ -127,7 +127,7 @@ export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: M
                 </section>
               )}
               {task.state === "NEEDS_HUMAN_HELP" && <HelpPanel task={task} me={me} meta={meta} busy={act.busy} doit={doit} />}
-              {task.result_summary && <Report task={task} meta={meta} lang={lang(task.requester_language)} autoPlay={justEnded} />}
+              {task.report && <CallReport task={task} meta={meta} autoPlay={justEnded} />}
               {task.state === "WAITING_FOLLOW_UP" && <FollowUpPanel task={task} busy={act.busy} doit={doit} />}
               <Transcript task={task} meta={meta} />
             </>
@@ -141,12 +141,13 @@ export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: M
               <div><dt>You asked</dt><dd lang={task.requester_language.slice(0, 2)}>{task.original_request}</dd></div>
               <div><dt>Calling</dt><dd>{[task.contact.name, task.contact.phone].filter(Boolean).join(" · ") || "Not set yet"}
                 {task.contact.status === "unconfirmed" && <span className="muted small"> (new number)</span>}</dd></div>
-              <div><dt>Languages</dt><dd>You: {lang(task.requester_language)} · Them: {lang(task.recipient_language)}</dd></div>
+              <div><dt>Languages</dt><dd>You: {lang(task.requester_language)} · Them: {lang(task.recipient_language)}
+                {task.recipient_language && <span className="muted small"> ({task.recipient_language_confirmed ? "detected" : "to start with"})</span>}</dd></div>
             </dl>
           </section>
           <div className="more">
-            {!terminal && task.state !== "NEEDS_HUMAN_HELP" && <button className="btn btn-quiet btn-sm" disabled={act.busy} onClick={() => void doit(() => api.takeover(task.id))}>I'll call them myself</button>}
-            {!terminal && <button className="btn btn-quiet btn-sm" disabled={act.busy} onClick={() => void doit(() => api.cancel(task.id))}>Cancel</button>}
+            {!terminal && !onCall && task.state !== "NEEDS_HUMAN_HELP" && <button className="btn btn-quiet btn-sm" disabled={act.busy} onClick={() => void doit(() => api.takeover(task.id))}>I'll call them myself</button>}
+            {!terminal && !onCall && <button className="btn btn-quiet btn-sm" disabled={act.busy} onClick={() => void doit(() => api.cancel(task.id))}>Cancel</button>}
             {!onCall && <DeleteButton id={task.id} />}
             <details className="history">
               <summary>History</summary>
@@ -161,6 +162,11 @@ export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: M
   );
 }
 
+/** Answers are stored in a normalized form; a timestamp is shown the way people read one. */
+function pretty(value: string) {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) && !Number.isNaN(Date.parse(value)) ? fmtTime(value) : value;
+}
+
 function Facts({ task }: { task: Task }) {
   if (!task.required_info.length) return null;
   const asked = task.turns.length > 0;
@@ -172,7 +178,7 @@ function Facts({ task }: { task: Task }) {
           <li key={f.key} className="fact" data-status={f.status}>
             <span className="fact-status">{FACT_LABEL[f.status] ?? f.status}</span>
             <span className="fact-q">{f.description}</span>
-            {f.value && <b className="fact-a">{f.value}</b>}
+            {f.value && <b className="fact-a">{pretty(f.value)}</b>}
             {f.evidence && <span className="fact-quote">They said: “{f.evidence}”</span>}
           </li>
         ))}
@@ -182,18 +188,59 @@ function Facts({ task }: { task: Task }) {
   );
 }
 
-function Report({ task, meta, lang, autoPlay }: { task: Task; meta: Meta; lang: string; autoPlay: boolean }) {
+const CALL_ENDED: Record<string, string> = {
+  completed: "Finished normally", ended: "Ended early", disconnected: "Line dropped", no_answer: "No answer",
+  busy: "Line busy", rejected: "Call declined", failed: "Couldn't connect",
+};
+
+/** What the call achieved, in numbers. Every figure is counted from the recorded call; nothing is estimated. */
+function CallReport({ task, meta, autoPlay }: { task: Task; meta: Meta; autoPlay: boolean }) {
   useEffect(() => {
-    if (!autoPlay || !meta.sarvam_ready) return;
+    if (!autoPlay || !meta.sarvam_ready || !task.result_summary) return;
     const a = new Audio(api.summaryAudioUrl(task.id));
     void a.play().catch(() => {});
     return () => a.pause();
-  }, [autoPlay, meta.sarvam_ready, task.id]);
+  }, [autoPlay, meta.sarvam_ready, task.id, task.result_summary]);
+  const r = task.report!;
+  const who = task.contact.name || "them";
+  const lang = (c: string | null) => (c ? meta.languages[c] ?? c : "Not known");
+  const a = r.answers;
+  const ended = CALL_ENDED[r.last_status] ?? r.last_status;
+  const tiles: { label: string; value: string; note: string; tone?: "good" | "warn" }[] = [
+    { label: "Questions answered", value: `${a.confirmed + a.estimate} of ${a.total}`,
+      note: [a.confirmed && `${a.confirmed} exact`, a.estimate && `${a.estimate} approximate`, a.open && `${a.open} still open`]
+        .filter(Boolean).join(" · ") || "No answers yet",
+      tone: a.open ? "warn" : "good" },
+    { label: "Time on the call", value: mmss(r.seconds * 1000), note: fmtTime(r.started_at) },
+    { label: "Calls made", value: String(r.calls),
+      note: r.calls > 1 ? `${r.connected} connected · last: ${ended}` : ended, tone: r.connected ? undefined : "warn" },
+    { label: "Asked again", value: r.asked_again ? (r.asked_again === 1 ? "1 time" : `${r.asked_again} times`) : "Not needed",
+      note: r.asked_again ? "because an answer was vague" : "no vague answers to chase" },
+    { label: `Read back to ${who}`, value: r.read_back === null ? "Not reached" : r.read_back ? "Confirmed" : "Not confirmed",
+      note: r.read_back === null ? "the call ended before the check" : r.read_back ? `${who} agreed the answers are right` : `${who} did not confirm the answers`,
+      tone: r.read_back ? "good" : "warn" },
+    { label: "Language spoken", value: lang(r.language.end),
+      note: r.language.start && r.language.start !== r.language.end ? `switched from ${lang(r.language.start)}`
+        : `${r.lines.kuroko} lines by Kuroko · ${r.lines.them} by ${who}` },
+  ];
   return (
     <section className="card report stack">
-      <p className="kicker">Kuroko's report, in {lang}</p>
-      <p className="report-text" lang={task.requester_language.slice(0, 2)}>{task.result_summary}</p>
-      <ListenButton url={api.summaryAudioUrl(task.id)} enabled={meta.sarvam_ready} />
+      <div className="row between"><p className="kicker">Call report</p><span className="tag">Rehearsal call</span></div>
+      {task.result_summary && (
+        <>
+          <p className="report-text" lang={task.requester_language.slice(0, 2)}>{task.result_summary}</p>
+          <ListenButton url={api.summaryAudioUrl(task.id)} enabled={meta.sarvam_ready} />
+        </>
+      )}
+      <dl className="metrics">
+        {tiles.map((t) => (
+          <div key={t.label} className="metric" data-tone={t.tone}>
+            <dt>{t.label}</dt>
+            <dd>{t.value}</dd>
+            <small>{t.note}</small>
+          </div>
+        ))}
+      </dl>
     </section>
   );
 }
@@ -211,10 +258,11 @@ function ApprovalPanel({ approval, who, me, meta, busy, answerer, onAnswerer, on
   return (
     <section className="card approve stack">
       <p className="kicker">Ready when you are</p>
-      <h2 className="h1">Call {name} in {meta.languages[p.recipient_language] ?? "their language"}?</h2>
+      <h2 className="h1">Call {name}?</h2>
       <p className="muted">Kuroko will say it's an AI assistant calling for {me.display_name || "you"}, and ask about:</p>
       <ul className="asks">{asks.map((q) => <li key={q}>{q}</li>)}</ul>
       {p.pending_commitment && <p><b>It will agree to:</b> {p.pending_commitment}</p>}
+      <p className="muted">It starts in {meta.languages[p.recipient_language] ?? "your language"} and switches by itself if {name} answers in another language.</p>
       {approval.reasons.length > 0 && <p className="hint">Why Kuroko is asking: {approval.reasons.join(" ")}</p>}
 
       <div className="rehearsal">
@@ -247,19 +295,17 @@ function InputsPanel({ task, me, meta, busy, onSubmit }: {
   const [phone, setPhone] = useState("");
   const [name, setName] = useState(task.contact.name ?? "");
   const [contactId, setContactId] = useState("");
-  const [rlang, setRlang] = useState("");
   const [contacts, setContacts] = useState<Contact[]>([]);
   const needPhone = task.missing_inputs.includes("contact_phone");
   const needChoice = task.missing_inputs.includes("contact_choice");
-  const needLang = task.missing_inputs.includes("recipient_language");
-  const questions = task.missing_inputs.filter((q) => !["contact_phone", "contact_choice", "recipient_language"].includes(q));
+  const questions = task.missing_inputs.filter((q) => !["contact_phone", "contact_choice"].includes(q));
   useEffect(() => { if (needChoice) api.contacts().then(setContacts).catch(() => {}); }, [needChoice]);
   const matches = contacts.filter((c) => c.name.toLowerCase() === (task.contact.name ?? "").toLowerCase());
 
   return (
     <form className="card approve stack" onSubmit={(e) => {
       e.preventDefault();
-      onSubmit({ note: note || undefined, recipient_language: rlang || undefined,
+      onSubmit({ note: note || undefined,
         ...(contactId ? { contact_id: contactId } : phone ? { contact_phone: phone, contact_name: name || undefined } : {}) });
     }}>
       <p className="kicker">One thing first</p>
@@ -278,13 +324,6 @@ function InputsPanel({ task, me, meta, busy, onSubmit }: {
           <label className="field"><span>Their name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
           <label className="field"><span>Their phone number</span><PhoneInput value={phone} onChange={setPhone} required /></label>
         </div>
-      )}
-      {needLang && (
-        <label className="field"><span>Which language do they speak?</span>
-          <select className="input" required value={rlang} onChange={(e) => setRlang(e.target.value)}>
-            <option value="">Choose…</option>
-            {Object.entries(meta.languages).map(([c, n]) => <option key={c} value={c}>{n}</option>)}
-          </select></label>
       )}
       {questions.length > 0 && (
         <>

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, STATE_LABEL, TaskState, api } from "./api";
 import { Recorder, startRecording } from "./web";
@@ -47,14 +47,40 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
 }
 
 /** The Kuroko mark: a stagehand in a black hood and veil, standing in a persimmon spotlight. */
-export function Logo({ size = 36 }: { size?: number }) {
+/** The Kuroko mark as a small 3D coin: it sways, leans toward the pointer, and its veil shows a voice. */
+export function Logo({ size = 36, hero = false }: { size?: number; hero?: boolean }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const lean = (e: PointerEvent) => {
+      const el = ref.current;
+      if (!el || e.pointerType !== "mouse") return;
+      const r = el.getBoundingClientRect();
+      const clamp = (n: number) => Math.max(-1, Math.min(1, n)).toFixed(2);
+      el.style.setProperty("--px", clamp((e.clientX - (r.left + r.width / 2)) / (innerWidth / 2)));
+      el.style.setProperty("--py", clamp((e.clientY - (r.top + r.height / 2)) / (innerHeight / 2)));
+    };
+    addEventListener("pointermove", lean);
+    return () => removeEventListener("pointermove", lean);
+  }, []);
   return (
-    <svg className="logo" width={size} height={size} viewBox="0 0 64 64" aria-hidden focusable="false">
-      <circle cx="32" cy="32" r="32" fill="#ee6a2f" />
-      <path d="M8 68c0-15 10-24 24-24s24 9 24 24z" fill="#0b0b0d" />
-      <path d="M17 32c0-13 6-21 15-21s15 8 15 21v10c0 4-7 7-15 7s-15-3-15-7z" fill="#0b0b0d" />
-      <rect x="23" y="23" width="18" height="17" rx="3.5" fill="#3a3a44" />
-    </svg>
+    <span ref={ref} className="logo" data-hero={hero || undefined} style={{ width: size, height: size }} aria-hidden>
+      {hero && <><i className="logo-ring" /><i className="logo-ring" /></>}
+      <span className="logo-coin">
+        <svg className="logo-figure" viewBox="0 0 64 64" focusable="false">
+          <path d="M8 68c0-15 10-24 24-24s24 9 24 24z" fill="#0b0b0d" />
+          <path d="M17 32c0-13 6-21 15-21s15 8 15 21v10c0 4-7 7-15 7s-15-3-15-7z" fill="#0b0b0d" />
+        </svg>
+        <svg className="logo-veil" viewBox="0 0 64 64" focusable="false">
+          <rect x="23" y="23" width="18" height="17" rx="3.5" fill="#3a3a44" />
+          <g className="logo-voice" fill="#ee6a2f">
+            <rect x="27" y="27.5" width="2" height="8" rx="1" />
+            <rect x="31" y="27.5" width="2" height="8" rx="1" />
+            <rect x="35" y="27.5" width="2" height="8" rx="1" />
+          </g>
+        </svg>
+        <i className="logo-shine" />
+      </span>
+    </span>
   );
 }
 

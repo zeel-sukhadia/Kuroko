@@ -98,7 +98,7 @@ function Welcome({ onDone }: { onDone: (m: Me) => void }) {
   return (
     <>
       <section className="hero">
-        <Logo size={96} />
+        <Logo size={128} hero />
         <p className="kicker">Your calls, made for you</p>
         <h1 className="display">You speak your language.<br />Kuroko speaks theirs.</h1>
         <p className="lede">Tell Kuroko who to call and what you need. It makes the call in their language, asks again when an answer is vague, and reports back to you in yours.</p>
