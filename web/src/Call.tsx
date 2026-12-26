@@ -2,7 +2,7 @@
 // the report. No phone line is connected yet, so every call here is a rehearsal: the other person is played
 // by an AI stand-in (Sarvam 105B, with a second Bulbul voice) or by you. The screen always says so, and a
 // rehearsal is never presented as a real phone call.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Meta, Task, api } from "./api";
 import { Icon, VoiceButton, initials, mmss } from "./ui";
@@ -283,6 +283,7 @@ export default function CallPanel({ task, meta, dial, answerer, onAnswerer, onTa
     : speaking ? "Kuroko is speaking"
     : thinking === "agent" ? "Kuroko is thinking…"
     : `On the call · ${mmss(elapsed)}`;
+  const spoken = view.recipient_language || callLang; // the language the call is in right now
 
   return (
     <section ref={panelRef} className="phone" data-phase={dial ?? (ended ? "ended" : "live")} aria-label={`Call with ${who}`}>
@@ -297,12 +298,14 @@ export default function CallPanel({ task, meta, dial, answerer, onAnswerer, onTa
           <div className="dial-name">{who}</div>
           <div className="muted">{[task.contact.name ? task.contact.phone : null, langName(callLang)].filter(Boolean).join(" · ")}</div>
           <div className="dial-status" role="status">{dial === "dialing" ? "Calling…" : "Ringing…"}</div>
+          <div className="hint">Kuroko listens for their language and switches to it.</div>
         </div>
       ) : (
         <>
           <div className="callbar">
             <span className="avatar" aria-hidden>{initials(who)}</span>
-            <div className="callbar-text"><b>{who}</b><span className="muted small" role="status">{status}</span></div>
+            <div className="callbar-text"><b>{who}</b><span className="muted small" role="status">{status}</span>
+              <span className="muted small">Speaking {langName(spoken)}</span></div>
             <span className="live-dot" data-on={!ended} aria-hidden />
           </div>
 
@@ -310,10 +313,15 @@ export default function CallPanel({ task, meta, dial, answerer, onAnswerer, onTa
             <p className="thread-note">
               {answerer === "ai" ? `An AI stand-in is playing ${who}.` : `You are playing ${who}.`} No real phone rings in a rehearsal.
             </p>
-            {turns.map((t) => (
-              <Bubble key={t.id} side={t.speaker === "agent" ? "agent" : "them"} who={t.speaker === "agent" ? "Kuroko" : who}
-                tag={t.intent === "clarify" ? "asking again" : t.intent === "verify" ? "checking back" : undefined}
-                text={t.text} lang={(t.language || callLang).slice(0, 2)} sub={subs.get(t.text)} speaking={speaking === t.id} />
+            {turns.map((t, i) => (
+              <Fragment key={t.id}>
+                <Bubble side={t.speaker === "agent" ? "agent" : "them"} who={t.speaker === "agent" ? "Kuroko" : who}
+                  tag={t.intent === "clarify" ? "asking again" : t.intent === "verify" ? "checking back" : undefined}
+                  text={t.text} lang={(t.language || callLang).slice(0, 2)} sub={subs.get(t.text)} speaking={speaking === t.id} />
+                {t.speaker !== "agent" && t.language && i > 0 && turns[i - 1].language && t.language !== turns[i - 1].language && (
+                  <p className="thread-note switch">{who} is speaking {langName(t.language)}. Kuroko switches to {langName(t.language)}.</p>
+                )}
+              </Fragment>
             ))}
             {pending && <Bubble side="them" who={who} text={pending} lang={callLang.slice(0, 2)} sub={subs.get(pending)} speaking={speaking === "pending"} />}
             {thinking && <div className="bubble typing" data-side={thinking} aria-hidden><i /><i /><i /></div>}
@@ -331,11 +339,11 @@ export default function CallPanel({ task, meta, dial, answerer, onAnswerer, onTa
               const text = draft.trim();
               if (text) resolveHuman.current?.(text);
             }}>
-              <label className="field"><span>Your turn. Answer as {who}, in {langName(callLang)}.</span>
-                <textarea className="input" rows={2} value={draft} lang={callLang.slice(0, 2)} autoFocus
+              <label className="field"><span>Your turn. Answer as {who}, in any language.</span>
+                <textarea className="input" rows={2} value={draft} autoFocus
                   placeholder={`What ${who} says`} onChange={(e) => setDraft(e.target.value)} /></label>
               <div className="reply-row">
-                <VoiceButton language={callLang} onText={(t) => setDraft((d) => (d ? d + " " : "") + t)}
+                <VoiceButton language="auto" onText={(t) => setDraft((d) => (d ? d + " " : "") + t)}
                   enabled={meta.sarvam_ready} label="Or say it" />
                 <button className="btn btn-primary" disabled={!draft.trim()}>Send reply <Icon name="arrow" /></button>
               </div>

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DB
 
-from . import config, llm
+from . import config, llm, sarvam
 from .db import Approval, CallAttempt, Contact, Event, Job, Notification, Task, Turn, User, new_id, now
 from .sarvam import LANGUAGES, ProviderError, gender_rule
 
@@ -209,7 +209,9 @@ items {"key": snake_case, "description": exactly what must be learned, specific 
 an answer suffices, e.g. "approximate minutes until arrival"}), context_for_call (English: only the facts
 from the request the recipient needs, e.g. references, locations), missing_inputs (questions in the
 requester language, ONLY for information essential to make the call that is absent; never ask for the
-phone number; usually []), recipient_language (one of %s, only if stated or clearly implied, else null),
+phone number; usually []), recipient_language (one of %s: the language the person being called most
+likely speaks, judged from anything stated or implied such as their name, place or business; null if
+there is no clue; never ask the requester for it),
 contact_name (string|null, only if stated), contact_phone (string|null, only if stated), risk_flags
 (subset of ["financial","booking_change","contractual","sensitive_personal_info"] if the call may involve
 paying, booking changes, agreements, or sharing/requesting sensitive personal data).
@@ -261,6 +263,9 @@ def run_planning(db: DB, task: Task, user: User):
     task.risk_flags = plan.risk_flags
     if plan.recipient_language and not task.recipient_language_confirmed:
         task.recipient_language = plan.recipient_language
+    if not task.recipient_language:
+        # Only a starting guess: the call switches to whatever language they answer in (detect_language).
+        task.recipient_language = task.requester_language
     if not task.contact_phone:
         resolve_contact(db, task, plan.contact_name or task.contact_name, plan.contact_phone)
     log(db, task, "agent", "planned", goal=plan.goal, required=[i.key for i in plan.required_information])
@@ -270,8 +275,6 @@ def run_planning(db: DB, task: Task, user: User):
         missing.insert(0, "contact_phone")
     if task.contact_status == "ambiguous":
         missing.insert(0, "contact_choice")
-    if not task.recipient_language:
-        missing.append("recipient_language")
     task.missing_inputs = missing
     if missing:
         task.next_action = "Answer the missing details"
@@ -485,6 +488,7 @@ def _agent_says(db: DB, task: Task, user: User, call: CallAttempt, move: dict) -
     turn = Turn(task_id=task.id, call_id=call.id, seq=len(task.turns), speaker="agent", text=text,
                 language=task.recipient_language, intent=move["type"])
     task.turns.append(turn)
+    task.checkpoint = {k: v for k, v in task.checkpoint.items() if k != "language_switched"}
     return turn
 
 
@@ -496,7 +500,7 @@ Return ONLY JSON: {"text": "..."}"""
 
 MOVES = {
     "open": "Greet. Say you are an AI assistant calling on behalf of {requester}. In one sentence give the "
-            "reason for the call (the goal). {lang_check}Ask whether now is a convenient time to talk.",
+            "reason for the call (the goal). Ask whether now is a convenient time to talk.",
     "resume": "Say you are the AI assistant calling back on behalf of {requester} (the earlier call ended). "
               "Ask whether now is a convenient time to continue. Do not repeat questions already answered.",
     "ask": "{answer_first}Ask for: {target}.",
@@ -511,12 +515,14 @@ MOVES = {
 def compose(task: Task, user: User, call: CallAttempt, move: dict) -> str:
     instruction = MOVES[move["type"]].format(
         requester=user.display_name or "the requester",
-        lang_check="" if task.recipient_language_confirmed else
-        "Ask which language they prefer to continue in. ",
         answer_first=f"First briefly answer their question \"{move['question']}\" using only the context "
                      "(if unknown, say you don't know). " if move.get("question") else "",
         target=move.get("target", ""), why=move.get("why", ""), facts=move.get("facts", ""),
         reason=move.get("reason", ""))
+    if task.checkpoint.get("language_switched") and move["type"] in {"ask", "clarify"}:
+        instruction = (f"They answered in {lang_name(task.recipient_language)}, so speak it from now on. Your "
+                       "earlier words were in another language: first restate in one sentence who you are "
+                       "and why you are calling. ") + instruction
     user_msg = json.dumps({
         "goal": task.goal, "context": task.checkpoint.get("context_for_call", ""),
         "requester_notes": task.context_notes, "approved_commitments": task.approved_commitments,
@@ -545,6 +551,27 @@ recipient_language: a code from %s only if they ask to switch or clearly speak a
 recipient_question: a question they asked us, else null. promise: something they say will happen later."""
 
 
+def detect_language(text: str) -> str | None:
+    """The supported language a reply is in, or None when it is too short to tell or detection is unavailable."""
+    own = sarvam.script_language(text)
+    if own:
+        return own
+    if len(text.split()) < 3:
+        return None  # "ok", "haan ji": not enough to judge, and not worth switching the call over
+    try:
+        return sarvam.identify_language(text)
+    except ProviderError:
+        return None  # detection is a nicety; the call carries on in the current language
+
+
+def _switch_language(db: DB, task: Task, code: str, how: str):
+    if code != task.recipient_language:
+        log(db, task, "agent", "language_switched", frm=task.recipient_language, to=code, how=how)
+        task.recipient_language = code
+        task.checkpoint = {**task.checkpoint, "language_switched": True}
+    task.recipient_language_confirmed = True
+
+
 def recipient_says(db: DB, task: Task, user: User, call_id: str, text: str, idempotency_key: str):
     """Process one recipient utterance (typed or transcribed). Idempotent per key."""
     if db.scalar(select(Turn).where(Turn.idempotency_key == idempotency_key)) and \
@@ -556,6 +583,9 @@ def recipient_says(db: DB, task: Task, user: User, call_id: str, text: str, idem
     if not text.strip():
         raise EngineError("Empty reply", 422)
     if task.checkpoint.get("pending_turn") != idempotency_key:
+        detected = detect_language(text.strip())
+        if detected:
+            _switch_language(db, task, detected, "detected")
         task.turns.append(Turn(task_id=task.id, call_id=call.id, seq=len(task.turns), speaker="recipient",
                                text=text.strip()[:2000], language=task.recipient_language,
                                idempotency_key=idempotency_key))
@@ -588,10 +618,8 @@ def _apply(db: DB, task: Task, user: User, call: CallAttempt, a: Analysis):
         item["value"] = u.value if u.value is not None else item.get("value")
         item["evidence"] = u.evidence
     task.required_info = list(items.values())
-    if a.recipient_language and a.recipient_language != task.recipient_language:
-        task.recipient_language = a.recipient_language
-    if a.recipient_language or (len(task.turns) >= 2 and task.turns[-2].intent in {"open", "resume"}):
-        task.recipient_language_confirmed = True  # they asked to switch, or answered our language check
+    if a.recipient_language:
+        _switch_language(db, task, a.recipient_language, "asked")  # they asked for another language
     c = db.get(Contact, task.contact_id) if task.contact_id else None
     if c and task.recipient_language_confirmed:
         c.language = task.recipient_language  # remember for next time
@@ -718,8 +746,9 @@ def _schedule_follow_up(db, task):
 
 SUMMARY_SYSTEM = """Summarize a phone task's outcome for the requester in %s. 2-5 short sentences.
 Clearly separate confirmed facts, estimates (say they are approximate) and anything unanswered.
-Never claim more than the facts show. Mention a follow-up time if given. This was a rehearsal call
-(no real phone line is connected yet): say so in one short clause. Return ONLY JSON: {"summary": "..."}"""
+Never claim more than the facts show. Mention a follow-up time only if one was given. Lead with what
+was learned. This was a rehearsal call (no real phone line is connected yet): say so in one short clause
+at the very end, not at the start. Write dates and times the way people say them, never as ISO strings. Return ONLY JSON: {"summary": "..."}"""
 
 
 def _summarize(db: DB, task: Task, user: User):
@@ -731,6 +760,36 @@ def _summarize(db: DB, task: Task, user: User):
         }, ensure_ascii=False), Summary).summary
     except ProviderError:
         task.result_summary = fallback_summary(task)
+
+
+NOT_CONNECTED = {"no_answer", "busy", "rejected", "failed"}
+
+
+def call_report(task: Task) -> dict | None:
+    """The numbers behind a finished call, counted from what was recorded. None until a call has ended."""
+    ended = [c for c in task.calls if c.ended_at]
+    if not ended:
+        return None
+    connected = [c for c in ended if c.status not in NOT_CONNECTED]
+    agent = [t for t in task.turns if t.speaker == "agent"]
+    statuses = [i["status"] for i in task.required_info]
+    confirmed, estimate = statuses.count("confirmed"), statuses.count("estimate")
+    read_back = None  # None: never got as far as reading the answers back
+    if any(t.intent == "verify" for t in agent):
+        read_back = any(e.kind == "turn_analyzed" and (e.detail.get("signals") or {}).get("readback_confirmed")
+                        for e in task.events)
+    spoken = [t.language for t in task.turns if t.language]
+    return {
+        "calls": len(task.calls), "connected": len(connected), "last_status": ended[-1].status,
+        "started_at": task.calls[0].created_at, "ended_at": ended[-1].ended_at,
+        "seconds": int(sum((c.ended_at - c.created_at).total_seconds() for c in connected)),
+        "answers": {"total": len(statuses), "confirmed": confirmed, "estimate": estimate,
+                    "open": len(statuses) - confirmed - estimate},
+        "asked_again": sum(t.intent == "clarify" for t in agent),
+        "read_back": read_back,
+        "lines": {"kuroko": len(agent), "them": len(task.turns) - len(agent)},
+        "language": {"start": spoken[0] if spoken else task.recipient_language, "end": task.recipient_language},
+    }
 
 
 def fallback_summary(task: Task) -> str:

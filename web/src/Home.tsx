@@ -13,7 +13,6 @@ export default function Home({ me, meta }: { me: Me; meta: Meta }) {
   const [contactId, setContactId] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [lang, setLang] = useState("");
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -38,7 +37,7 @@ export default function Home({ me, meta }: { me: Me; meta: Meta }) {
         e.preventDefault();
         void run(async () => {
           const t = await api.createTask({
-            request, recipient_language: lang || undefined,
+            request,
             ...(contactId ? { contact_id: contactId } : { contact_name: name || undefined, contact_phone: phone || undefined }),
           });
           location.hash = `#/task/${t.id}`;
@@ -74,11 +73,7 @@ export default function Home({ me, meta }: { me: Me; meta: Meta }) {
               <label className="field"><span>Their phone number</span><PhoneInput value={phone} onChange={setPhone} /></label>
             </div>
           )}
-          <label className="field"><span>The language they speak</span>
-            <select className="input" value={lang} onChange={(e) => setLang(e.target.value)}>
-              <option value="">Not sure</option>
-              {Object.entries(meta.languages).map(([c, n]) => <option key={c} value={c}>{n}</option>)}
-            </select></label>
+          <p className="hint">No need to pick their language. Kuroko works it out and switches to whatever they speak.</p>
         </fieldset>
 
         <ErrorNotice error={error} />
