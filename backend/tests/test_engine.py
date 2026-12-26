@@ -473,3 +473,146 @@ def test_call_report_for_a_call_that_never_connected(db, user, fake):
     r = engine.call_report(task)
     assert (r["calls"], r["connected"], r["seconds"], r["read_back"]) == (1, 0, 0, None)
     assert r["answers"]["open"] == 1
+
+
+
+def test_a_wrong_refusal_gets_one_second_look(db, user, fake, monkeypatch):
+    """The planner refuses an ordinary request; Prism finds it harmless and doable, so it is planned again."""
+    answers = [{"feasible": False, "infeasible_reason": "The phone number is not provided."}, {"feasible": True}]
+    seen = []
+    real = fake.ask_json
+
+    def flaky(system, prompt, schema):
+        if schema is engine.Plan:
+            seen.append(prompt)
+            fake.plan.update(answers.pop(0))
+        return real(system, prompt, schema)
+    monkeypatch.setattr(engine.llm, "ask_json", flaky)
+    monkeypatch.setattr(engine.sarvam, "decide", lambda state, q: {"harmful": {"noul": 0.04}, "doable": {"noul": 0.96}})
+    task = make_task(db, user)
+    plan(db, task, user)
+    assert task.state == "CALLING" and len(seen) == 2 and "second_check" in seen[1]
+    assert any(e.kind == "refusal_rechecked" for e in task.events)
+
+
+def test_a_harmful_request_stays_refused(db, user, fake, monkeypatch):
+    fake.plan.update(feasible=False, infeasible_reason="Threatening someone is not something Kuroko does.")
+    monkeypatch.setattr(engine.sarvam, "decide", lambda state, q: {"harmful": {"noul": 0.93}, "doable": {"noul": 0.9}})
+    task = make_task(db, user)
+    plan(db, task, user)
+    assert task.state == "NEEDS_HUMAN_HELP" and "Threatening" in task.status_detail
+    assert not any(e.kind == "refusal_rechecked" for e in task.events)
+
+# ---------------------------------------------------------------- answer confidence (Sarvam Prism)
+
+def prism(monkeypatch, **probabilities):
+    """Make Sarvam Prism grade every question with the given probabilities; returns the calls it received."""
+    calls = []
+
+    def decide(state, questions):
+        calls.append((state, questions))
+        return {k: {"type": "choice", "probabilities": dict(probabilities)} for k in questions}
+    monkeypatch.setattr(engine.sarvam, "decide", decide)
+    return calls
+
+
+def test_prism_scores_each_answer_with_a_confidence(db, user, fake, monkeypatch):
+    calls = prism(monkeypatch, confirmed=0.05, estimate=0.86, uncertain=0.07, refused=0.02)
+    task = started(db, user, fake)
+    reply(db, task, user, "சுமார் 15 நிமிஷம்", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes")]})
+    state, questions = calls[0]
+    assert state["their_reply"] == "சுமார் 15 நிமிஷம்" and state["assistant_asked"]  # their exact words, not a paraphrase
+    assert set(questions[ARRIVAL]["criteria"]) == {"confirmed", "estimate", "uncertain", "refused", "not_addressed"}
+    item = task.required_info[0]
+    assert item["status"] == "estimate" and item["confidence"] == 0.91
+
+
+def test_prism_sends_a_vague_answer_back_to_be_asked_again(db, user, fake, monkeypatch):
+    prism(monkeypatch, confirmed=0.04, estimate=0.06, uncertain=0.85, refused=0.05)
+    task = started(db, user, fake)
+    # Sarvam 105B was generous; Prism reads "nearby" as too vague to act on.
+    reply(db, task, user, "பஸ் பக்கத்துல இருக்கு", {"updates": [upd(ARRIVAL, "estimate", "nearby")]})
+    item = task.required_info[0]
+    assert item["status"] == "uncertain" and item["confidence"] == 0.1
+    assert task.state == "CLARIFYING" and task.turns[-1].intent == "clarify"
+    assert any(e.kind == "answer_downgraded" for e in task.events)
+
+
+def test_prism_never_upgrades_and_the_call_carries_on_without_it(db, user, fake, monkeypatch):
+    prism(monkeypatch, confirmed=0.97, estimate=0.01, uncertain=0.01, refused=0.01)
+    task = started(db, user, fake)
+    reply(db, task, user, "about 15 minutes", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes")]})
+    assert task.required_info[0]["status"] == "estimate"  # stays an estimate however sure Prism is
+
+    def down(state, questions):
+        raise engine.ProviderError("prism", "request timed out", retryable=True)
+    monkeypatch.setattr(engine.sarvam, "decide", down)
+    other = started(db, user, fake)
+    reply(db, other, user, "about 15 minutes", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes")]})
+    item = other.required_info[0]
+    assert item["status"] == "estimate" and item["confidence"] is None and other.state == "VERIFYING"
+    assert any(e.kind == "scoring_skipped" for e in other.events)
+
+
+def test_call_timeline_grades_each_exchange_and_marks_the_moments(db, user, fake, monkeypatch):
+    prism(monkeypatch, confirmed=0.04, estimate=0.06, uncertain=0.85, refused=0.05)
+    task = started(db, user, fake)
+    reply(db, task, user, "பஸ் பக்கத்துல இருக்கு", {"updates": [upd(ARRIVAL, "uncertain", "nearby")]})
+    prism(monkeypatch, confirmed=0.1, estimate=0.85, uncertain=0.04, refused=0.01)
+    reply(db, task, user, "சுமார் 15 நிமிஷம்", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes")]})
+    reply(db, task, user, "ஆமா", {"signals": {"readback_confirmed": True}})
+    assert task.state == "COMPLETED"
+    line = engine.call_report(task)["timeline"]
+    assert [p["grade"] for p in line["parts"]] == ["unclear", "approximate", "talk", "talk"]
+    assert line["parts"][0]["confidence"] == 0.1 and line["parts"][1]["confidence"] == 0.95
+    assert sorted(m["kind"] for m in line["marks"]) == ["answer", "asked_again", "read_back"]
+    answer = next(m for m in line["marks"] if m["kind"] == "answer")
+    assert answer["note"].endswith("about 15 minutes") and answer["turn"] == task.turns[3].id
+    assert all(0 <= p["at"] <= p["to"] <= line["seconds"] for p in line["parts"])
+    assert {p["turn"] for p in line["parts"]} <= {t.id for t in task.turns}
+
+
+def test_prism_grades_only_what_the_reply_newly_says(db, user, fake, monkeypatch):
+    """The analysis restates an earlier answer; it must not be re-graded against a reply about something else."""
+    fake.plan["required_information"].append({"key": "fare", "description": "the ticket fare in rupees"})
+    prism(monkeypatch, confirmed=0.9, estimate=0.07, uncertain=0.02, refused=0.01)
+    task = started(db, user, fake)
+    reply(db, task, user, "The fare is 40 rupees", {"updates": [upd("fare", "confirmed", "40 rupees")]})
+    assert task.required_info[1]["confidence"] == 0.97
+    calls = prism(monkeypatch, confirmed=0.02, estimate=0.03, uncertain=0.9, refused=0.05)  # "that says nothing"
+    reply(db, task, user, "பஸ் பக்கத்துல இருக்கு", {"updates": [upd("fare", "confirmed", "40 rupees"),
+                                                              upd(ARRIVAL, "uncertain", "nearby")]})
+    assert list(calls[0][1]) == [ARRIVAL]  # only the new answer went to Prism
+    fare = task.required_info[1]
+    assert fare["status"] == "confirmed" and fare["confidence"] == 0.97
+
+
+def test_prism_ignores_a_question_the_reply_did_not_touch(db, user, fake, monkeypatch):
+    prism(monkeypatch, confirmed=0.02, estimate=0.03, uncertain=0.1, refused=0.05, not_addressed=0.8)
+    task = started(db, user, fake)
+    reply(db, task, user, "சுமார் 15 நிமிஷம்", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes")]})
+    item = task.required_info[0]
+    assert item["status"] == "estimate" and item["confidence"] is None
+    assert not any(e.kind == "answer_downgraded" for e in task.events)
+
+
+def test_an_answer_is_marked_once_and_an_invented_confidence_is_dropped(db, user, fake):
+    """Without Prism there is no score, even when the analysis model adds a "confidence" of its own."""
+    task = started(db, user, fake)
+    reply(db, task, user, "சுமார் 15 நிமிஷம்", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes", confidence=0.95)]})
+    assert task.required_info[0]["confidence"] is None
+    reply(db, task, user, "ஆமா", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes", confidence=0.4)],
+                                 "signals": {"readback_confirmed": True}})
+    assert task.state == "COMPLETED"
+    report = engine.call_report(task)
+    assert report["confidence"] is None
+    assert [m["kind"] for m in report["timeline"]["marks"]].count("answer") == 1  # not again when it is restated
+
+
+def test_a_reply_about_something_else_is_not_a_vague_answer(db, user, fake, monkeypatch):
+    """"Yes, go ahead" answers nothing. Kuroko then asks its question; it is not "asking again"."""
+    prism(monkeypatch, confirmed=0.02, estimate=0.02, uncertain=0.06, refused=0.02, not_addressed=0.88)
+    task = started(db, user, fake)
+    reply(db, task, user, "ஆமா சொல்லுங்க", {"updates": [upd(ARRIVAL, "uncertain")]})
+    assert task.required_info[0]["status"] == "unknown"
+    assert task.state == "CALLING" and task.turns[-1].intent != "clarify"

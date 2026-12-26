@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Approval, Contact, FACT_LABEL, Me, Meta, Task, TaskState, api } from "./api";
+import { Approval, Contact, FACT_LABEL, Grade, MarkKind, Me, Meta, Task, TaskState, Timeline, api } from "./api";
 import CallPanel, { Answerer, AnswererPicker, Bubble, DialPhase, aiCanAnswer, loadAnswerer, ringback, saveAnswerer, useSubtitles, wait } from "./Call";
 import { ErrorNotice, Icon, ListenButton, PhoneInput, StateTag, VoiceButton, fmtTime, initials, mmss, useAction } from "./ui";
 
@@ -176,15 +176,122 @@ function Facts({ task }: { task: Task }) {
       <ul className="facts">
         {task.required_info.map((f) => (
           <li key={f.key} className="fact" data-status={f.status}>
-            <span className="fact-status">{FACT_LABEL[f.status] ?? f.status}</span>
+            <span className="fact-status">
+              {FACT_LABEL[f.status] ?? f.status}
+              {f.confidence != null && <span className="fact-sure" title="How sure Sarvam Prism is that their words answer this question">{pct(f.confidence)} sure</span>}
+            </span>
             <span className="fact-q">{f.description}</span>
             {f.value && <b className="fact-a">{pretty(f.value)}</b>}
             {f.evidence && <span className="fact-quote">They said: “{f.evidence}”</span>}
           </li>
         ))}
       </ul>
-      {asked && <p className="hint">Confirmed means they said it clearly and Kuroko checked it back with them. Nothing is guessed.</p>}
+      {asked && <p className="hint">Confirmed means they said it clearly and Kuroko checked it back with them. Nothing is guessed.
+        {task.required_info.some((f) => f.confidence != null) && " The percentage is how sure Sarvam Prism is that their words answer the question, not whether what they said is true."}</p>}
     </section>
+  );
+}
+
+const pct = (n: number) => `${Math.round(n * 100)}%`;
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+
+const GRADES: { key: Grade; label: string }[] = [
+  { key: "clear", label: "Clear answer" },
+  { key: "approximate", label: "Approximate answer" },
+  { key: "unclear", label: "Vague or no answer" },
+];
+const MARKS: { key: MarkKind; label: string }[] = [
+  { key: "answer", label: "Answer captured" },
+  { key: "asked_again", label: "Asked again" },
+  { key: "read_back", label: "Read back" },
+  { key: "language", label: "Language switch" },
+];
+
+/** Scroll the conversation to one line and flash it. */
+function jumpToTurn(turn: string) {
+  const el = document.querySelector<HTMLElement>(`[data-turn="${turn}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+  el.removeAttribute("data-flash");
+  void el.offsetWidth; // restart the animation when the same line is picked twice
+  el.setAttribute("data-flash", "");
+}
+
+/**
+ * The call as one bar. Each stretch is one exchange (what Kuroko said, then the reply), coloured by how clear
+ * the reply was; the lines above it are the moments Kuroko acted on. Picking anything jumps to that line.
+ */
+function CallTimeline({ line, who }: { line: Timeline; who: string }) {
+  const [picked, setPicked] = useState<{ id: string; text: string } | null>(null);
+  const turns = useRef<Record<string, number>>({});
+  const total = line.seconds || 1;
+  const at = (s: number) => `${Math.min(100, (s / total) * 100)}%`;
+  const partText = (p: Timeline["parts"][number]) =>
+    `${clock(p.at)} to ${clock(p.to)} · ${GRADES.find((g) => g.key === p.grade)?.label ?? "Talking, nothing to grade"}` +
+    (p.confidence != null && p.grade !== "unclear" && p.grade !== "talk" ? ` · ${pct(p.confidence)} sure` : "");
+  const markText = (m: Timeline["marks"][number]) => {
+    const label = MARKS.find((k) => k.key === m.kind)!.label;
+    const note = m.kind === "language" ? `${who} answered in ${m.note ?? "another language"}, so Kuroko switched`
+      : m.kind === "asked_again" ? "Kuroko asked for a clearer answer"
+      : m.kind === "read_back" ? `Kuroko repeated the answers to ${who} to check them`
+      : m.note?.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}\S*/g, (iso) => pretty(iso.replace(/[;,.]$/, "")) + (/[;,.]$/.test(iso) ? iso.slice(-1) : ""));
+    return `${clock(m.at)} · ${label}${note ? `: ${note}` : ""}`;
+  };
+  const pick = (id: string, turn: string, text: string) => { setPicked({ id, text }); jumpToTurn(turn); };
+  /** A legend label steps through its moments, one per press. */
+  const step = (key: string, found: { id: string; turn: string; text: string }[]) => {
+    if (!found.length) return;
+    const n = (turns.current[key] ?? -1) + 1;
+    turns.current[key] = n;
+    const f = found[n % found.length];
+    pick(f.id, f.turn, f.text);
+  };
+  const parts = line.parts.map((p, i) => ({ ...p, id: `p${i}`, text: partText(p) }));
+  const marks = line.marks.map((m, i) => ({ ...m, id: `m${i}`, text: markText(m) }));
+  return (
+    <div className="timeline">
+      <div>
+        <h3 className="h3">How the call went</h3>
+        <p className="hint">Each stretch is one question and its reply. Pick a stretch, a line or a label to jump to that moment.</p>
+      </div>
+      <div className="tl-track">
+        <div className="tl-marks">
+          {marks.map((m) => (
+            <button key={m.id} type="button" className="tl-mark" data-kind={m.kind} data-on={picked?.id === m.id || undefined}
+              style={{ left: at(m.at) }} title={m.text} aria-label={m.text} onClick={() => pick(m.id, m.turn, m.text)} />
+          ))}
+        </div>
+        <div className="tl-bar">
+          {parts.map((p) => (
+            <button key={p.id} type="button" className="tl-part" data-grade={p.grade} data-on={picked?.id === p.id || undefined}
+              style={{ flexGrow: Math.max(p.to - p.at, total * 0.02) }} title={p.text} aria-label={p.text}
+              onClick={() => pick(p.id, p.turn, p.text)} />
+          ))}
+        </div>
+        <div className="tl-ticks" aria-hidden="true">
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => <span key={f}>{clock(total * f)}</span>)}
+        </div>
+      </div>
+      <p className="tl-now" aria-live="polite">{picked?.text ?? `${clock(total)} on the line with ${who}.`}</p>
+      <div className="tl-legend">
+        {GRADES.map((g) => {
+          const found = parts.filter((p) => p.grade === g.key);
+          return (
+            <button key={g.key} type="button" className="tl-key" data-grade={g.key} disabled={!found.length} onClick={() => step(g.key, found)}>
+              <i className="tl-dot" />{g.label}<b>{found.length}</b>
+            </button>
+          );
+        })}
+        {MARKS.map((k) => {
+          const found = marks.filter((m) => m.kind === k.key);
+          return (
+            <button key={k.key} type="button" className="tl-key" data-kind={k.key} disabled={!found.length} onClick={() => step(k.key, found)}>
+              <i className="tl-line" />{k.label}<b>{found.length}</b>
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -240,7 +347,16 @@ function CallReport({ task, meta, autoPlay }: { task: Task; meta: Meta; autoPlay
             <small>{t.note}</small>
           </div>
         ))}
+        {r.confidence != null && (
+          <div className="metric metric-wide" data-tone={r.confidence >= 0.8 ? "good" : "warn"}>
+            <dt>Answer confidence</dt>
+            <dd>{pct(r.confidence)}</dd>
+            <div className="meter" role="img" aria-label={`${pct(r.confidence)} confident`}><span style={{ width: pct(r.confidence) }} /></div>
+            <small>How sure Sarvam Prism is, on average, that {who}'s words answered the questions. It measures how clear the answers were, not whether they are true.</small>
+          </div>
+        )}
       </dl>
+      {r.timeline && <CallTimeline line={r.timeline} who={who} />}
     </section>
   );
 }
@@ -393,7 +509,7 @@ function Transcript({ task, meta }: { task: Task; meta: Meta }) {
               {call && <p className="thread-note">Rehearsal call · {fmtTime(call.created_at)}</p>}
               <Bubble side={t.speaker === "agent" ? "agent" : "them"} who={t.speaker === "agent" ? "Kuroko" : who}
                 tag={t.intent === "clarify" ? "asking again" : t.intent === "verify" ? "checking back" : undefined}
-                text={t.text} lang={(t.language || callLang).slice(0, 2)} sub={subs.get(t.text)}>
+                text={t.text} lang={(t.language || callLang).slice(0, 2)} sub={subs.get(t.text)} turn={t.id}>
                 {t.speaker === "agent" && <ListenButton url={api.turnAudioUrl(task.id, t.id)} enabled={meta.sarvam_ready} />}
               </Bubble>
             </div>

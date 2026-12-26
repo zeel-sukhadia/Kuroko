@@ -13,7 +13,7 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 | Speak or type a request in any of 10 Indian languages, or English | Hears an AI assistant that says it's an AI and why it's calling |
 | Approve, edit or reject each proposed call | Just answers in their own language: Kuroko detects it and switches, and asks whether now is a good time |
 | Get push notifications for answers, failures and follow-ups | Gets only questions that matter for the task, plus a short read-back |
-| Get the result in your language, with uncertainty stated, plus a call report: answers confirmed, time on the call, attempts, read-back and language | Can refuse, stop, ask for a callback or opt out, and is never called again after opting out |
+| Get the result in your language, with uncertainty stated, plus a call report: answers confirmed, how sure Kuroko is of each one, time on the call, attempts, read-back, language, and a timeline of the call you can tap to jump to any moment | Can refuse, stop, ask for a callback or opt out, and is never called again after opting out |
 
 > **Calls are rehearsals for now.** No phone line is connected yet, so no real phone rings. On the call screen the other person is played either by an AI stand-in (Sarvam 105B, speaking with a second Bulbul voice) or by you, typing or speaking their replies. Kuroko's side is the real engine. Every call screen is labelled "Rehearsal call", every call record is stored with `mode = "simulated"`, and nothing is ever presented as a real phone call.
 
@@ -24,6 +24,7 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 | **Saaras** (`saaras:v4`) | Hears your spoken request, and the other person's replies in whatever language they speak (auto-detect) | `backend/app/sarvam.py`: `transcribe` |
 | **Sarvam 105B** (`sarvam-105b`) | Plans the call and judges every answer, with reasoning on and strict JSON output | `backend/app/llm.py`: `ask_json` |
 | **Sarvam 105B** (`sarvam-105b-conversations`) | Writes what Kuroko says next, and the final report | `backend/app/llm.py`: `ask_json` |
+| **Sarvam Prism** (`sarvam-prism`) | A second opinion on every answer: grades the other person's exact words as clear, approximate, vague or refused, with a calibrated confidence you see in the report. A vague answer is asked again, never passed on. Also re-checks the planner when it turns a request down | `backend/app/sarvam.py`: `decide`; `backend/app/engine.py`: `score_answers`, `refusal_looks_wrong` |
 | **Bulbul** (`bulbul:v3`) | Speaks Kuroko's lines and reads you the result, in 11 languages | `backend/app/sarvam.py`: `synthesize` |
 | **Mayura** (`mayura:v1`) | Detects the language the other person answers in, so the call switches to it; subtitles in your own language under every line | `backend/app/sarvam.py`: `identify_language`, `translate` |
 
@@ -77,6 +78,7 @@ flowchart TB
     BULBUL["Sarvam Bulbul v3<br/>text → speech"]
     MAYURA["Sarvam Mayura v1<br/>translation"]
     S105["Sarvam 105B<br/>planning · judging · conversation"]
+    PRISM["Sarvam Prism<br/>answer confidence"]
     PUSH["Browser push service<br/>(VAPID)"]
 
     U --> UI
@@ -95,6 +97,7 @@ flowchart TB
     SP -->|"POST /speech-to-text"| SAARAS
     SP -->|"POST /text-to-speech"| BULBUL
     SP -->|"POST /translate"| MAYURA
+    SP -->|"POST /v2/systemone"| PRISM
     WK -->|"pywebpush"| PUSH
     PUSH --> SW
     SW -->|"notification click → #/task/id"| UI
@@ -107,7 +110,7 @@ flowchart TB
     class UI,APIC,WEBTS,SW client
     class MAIN,ENG,LLM,SP,WK host
     class DB store
-    class SAARAS,BULBUL,MAYURA,S105,PUSH vendor
+    class SAARAS,BULBUL,MAYURA,S105,PRISM,PUSH vendor
     class TEL sim
 ```
 
@@ -448,13 +451,13 @@ backend/                 FastAPI + SQLAlchemy (Python venv in backend/.venv)
   app/sarvam.py          Saaras STT, Bulbul TTS, Mayura translation, languages, voices
   app/check.py           live check of every Sarvam model (python -m app.check)
   app/config.py          settings from .env (server-side only)
-  tests/                 84 tests: engine, Sarvam adapters, 105B routing and schemas, API auth, voices
+  tests/                 94 tests: engine, Sarvam adapters, 105B routing and schemas, API auth, voices
 web/                     Vite + React + TypeScript PWA
   src/api.ts             platform-neutral client + types (reused by React Native later)
   src/web.ts             web-only: recorder, service worker, push
   src/App.tsx            welcome ("Try it now" without sign-up), language choice, updates
   src/Home.tsx           voice/text task entry, task list
-  src/TaskView.tsx       plan, your OK, call report (answers confirmed, time, attempts, read-back, language), facts, conversation
+  src/TaskView.tsx       plan, your OK, call report (answers confirmed, confidence, time, attempts, read-back, language, call timeline), facts, conversation
   src/Call.tsx           phone-style call screen: ringing, live transcript, subtitles, hang-up
   src/Settings.tsx       language, approval and redial preferences, quiet hours, service status
   public/sw.js           service worker; public/manifest.webmanifest
@@ -468,7 +471,7 @@ Copy `.env.example` to `.env` in the project root and fill it in. **Never commit
 
 | Variable | Purpose |
 |---|---|
-| `SARVAM_API_KEY` | One key for Saaras, Bulbul, Mayura and Sarvam 105B. Create it on [Indus](https://indus.sarvam.ai). |
+| `SARVAM_API_KEY` | One key for Saaras, Bulbul, Mayura, Sarvam 105B and Sarvam Prism. Create it on [Indus](https://indus.sarvam.ai). |
 | `LLM_MODE` | `sarvam` (real models) · `mock` (labelled, offline, no key needed) |
 | `LLM_TIMEOUT` | Seconds allowed for each Sarvam 105B request (default 90) |
 | `DATABASE_URL` | `sqlite:///./agent.db` (dev) or `postgresql+psycopg://…` |
@@ -513,7 +516,7 @@ On a phone, the microphone and Web Push need HTTPS. Use `npm run build && npm ru
 ## Testing
 
 ```powershell
-cd backend; .venv\Scripts\python -m pytest -q     # 72 tests, offline (HTTP and models mocked)
+cd backend; .venv\Scripts\python -m pytest -q     # 94 tests, offline (HTTP and models mocked)
 ```
 
 These cover:

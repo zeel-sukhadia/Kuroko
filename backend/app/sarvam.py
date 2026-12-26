@@ -16,6 +16,7 @@ STT_MODEL = "saaras:v4"
 # and the text Kuroko writes has to agree grammatically with the gender of the voice that speaks it.
 TTS_MODEL = "bulbul:v3"
 TRANSLATE_MODEL = "mayura:v1"
+DECISION_MODEL = "sarvam-prism"
 
 # Languages Saaras, Bulbul, Mayura and Sarvam 105B all support. Odia is `od-IN` on these endpoints.
 LANGUAGES = {
@@ -167,6 +168,18 @@ def identify_language(text: str) -> str | None:
     body = request("mayura", "POST", "/text-lid", timeout=10, attempts=2, json={"input": text[:1000]})
     code = body.get("language_code")
     return code if code in LANGUAGES else None
+
+
+def decide(state: dict | str, questions: dict) -> dict:
+    """Sarvam Prism: answers typed questions about `state` with a probability for every option.
+
+    Returns the answers keyed by question id, e.g. {"q": {"choice": "...", "probabilities": {...}}}.
+    """
+    body = request("prism", "POST", "/v2/systemone", timeout=20, attempts=2,
+                   json={"model": DECISION_MODEL, "state": state, "questions": questions})
+    if not isinstance(body.get("answers"), dict):
+        raise ProviderError("prism", "malformed response")
+    return body["answers"]
 
 
 def to_english(text: str) -> str:

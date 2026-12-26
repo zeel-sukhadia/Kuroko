@@ -23,6 +23,13 @@ def _say() -> str:
         "instruction": "Ask how many minutes until the bus arrives."}), engine.Utterance).text
 
 
+def _grade() -> str:
+    a = sarvam.decide({"assistant_asked": "How many minutes until the bus arrives?", "their_reply": "लगभग पंद्रह मिनट"},
+                      {"q": {"type": "choice", "instructions": "How well does their reply answer the question?",
+                             "criteria": engine.ANSWER_GRADES}})["q"]
+    return f"{a['choice']} ({max(a['probabilities'].values()):.0%})"
+
+
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     if config.LLM_MODE == "mock":
@@ -44,7 +51,8 @@ def main() -> int:
     for name, run in [("Bulbul   (text to speech)", speak),
                       ("Saaras   (speech to text)", listen),
                       ("Mayura   (translation)", lambda: sarvam.to_english(HINDI)),
-                      ("105B     (planning)", _plan), ("105B     (conversation)", _say)]:
+                      ("105B     (planning)", _plan), ("105B     (conversation)", _say),
+                      ("Prism    (answer confidence)", _grade)]:
         t = time.monotonic()
         try:
             out = run()
