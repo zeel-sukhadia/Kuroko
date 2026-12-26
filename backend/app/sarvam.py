@@ -96,7 +96,9 @@ def request(provider: str, method: str, path: str, *, timeout: float, attempts: 
 
 def transcribe(audio: bytes, filename: str, language: str) -> str:
     """Saaras speech to text. Returns the transcript ('' if nothing was heard)."""
-    if language not in LANGUAGES:
+    if language == "auto":
+        language = "unknown"  # Saaras works out the language itself
+    elif language not in LANGUAGES:
         raise ProviderError("saaras", f"unsupported language {language}")
     body = request("saaras", "POST", "/speech-to-text", timeout=45, files={"file": (filename, audio)},
                    data={"model": STT_MODEL, "mode": "transcribe", "language_code": language})
@@ -127,7 +129,7 @@ def translate(text: str, target: str = "en-IN") -> str:
     try:
         body = request("mayura", "POST", "/translate", timeout=30, json={
             "input": text[:1000], "source_language_code": "auto", "target_language_code": target,
-            "model": TRANSLATE_MODEL, "mode": "modern-colloquial"})
+            "model": TRANSLATE_MODEL, "mode": "formal"})  # formal keeps subtitles in one language; the colloquial modes mix in English
     except ProviderError as e:
         # A line that is already in the target language may be refused as a same-language pair. Show it as it is.
         # For English we can tell from the script, so a refused Indic line is still reported as an error.
@@ -137,6 +139,34 @@ def translate(text: str, target: str = "en-IN") -> str:
     if not isinstance(body.get("translated_text"), str):
         raise ProviderError("mayura", "malformed response")
     return body["translated_text"]
+
+
+# Unicode blocks used by exactly one supported language. Devanagari (Hindi, Marathi) and Latin are shared,
+# so those go to Sarvam's language identification instead.
+_OWN_SCRIPT = [(0x0980, 0x09FF, "bn-IN"), (0x0A00, 0x0A7F, "pa-IN"), (0x0A80, 0x0AFF, "gu-IN"),
+               (0x0B00, 0x0B7F, "od-IN"), (0x0B80, 0x0BFF, "ta-IN"), (0x0C00, 0x0C7F, "te-IN"),
+               (0x0C80, 0x0CFF, "kn-IN"), (0x0D00, 0x0D7F, "ml-IN")]
+
+
+def script_language(text: str) -> str | None:
+    """The language of text written mostly in a script only one supported language uses, else None."""
+    counts: dict[str, int] = {}
+    letters = 0
+    for ch in text:
+        if ch.isalpha():
+            letters += 1
+            code = next((lang for lo, hi, lang in _OWN_SCRIPT if lo <= ord(ch) <= hi), None)
+            if code:
+                counts[code] = counts.get(code, 0) + 1
+    best = max(counts, key=counts.get, default=None)
+    return best if best and counts[best] * 2 > letters else None
+
+
+def identify_language(text: str) -> str | None:
+    """Sarvam language identification (also reads romanized text). None if it is not a supported language."""
+    body = request("mayura", "POST", "/text-lid", timeout=10, attempts=2, json={"input": text[:1000]})
+    code = body.get("language_code")
+    return code if code in LANGUAGES else None
 
 
 def to_english(text: str) -> str:

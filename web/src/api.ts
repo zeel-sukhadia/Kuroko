@@ -25,13 +25,19 @@ export interface Call { id: string; mode: string; status: string; created_at: st
 export interface TaskSummary {
   id: string; state: TaskState; goal: string | null; original_request: string; goal_for_requester: string | null;
   contact: { name: string | null; phone: string | null; status: string; id: string | null };
-  requester_language: string; recipient_language: string | null; next_action: string | null;
+  requester_language: string; recipient_language: string | null; recipient_language_confirmed: boolean; next_action: string | null;
   status_detail: string | null; result_summary: string | null; follow_up_at: string | null;
   follow_up_reason: string | null; follow_up_authorized: boolean; follow_up_due: boolean;
   manual_takeover: boolean; created_at: string; updated_at: string;
 }
+export interface CallReport {
+  calls: number; connected: number; last_status: string; started_at: string; ended_at: string; seconds: number;
+  answers: { total: number; confirmed: number; estimate: number; open: number };
+  asked_again: number; read_back: boolean | null; lines: { kuroko: number; them: number };
+  language: { start: string | null; end: string | null };
+}
 export interface Task extends TaskSummary {
-  required_info: InfoItem[]; missing_inputs: string[]; risk_flags: string[]; pending_turn: boolean;
+  required_info: InfoItem[]; missing_inputs: string[]; risk_flags: string[]; pending_turn: boolean; report: CallReport | null;
   active_call: { id: string; mode: string } | null; calls: Call[]; turns: Turn[]; approvals: Approval[];
   events: { actor: string; kind: string; detail: Record<string, any>; at: string }[];
 }

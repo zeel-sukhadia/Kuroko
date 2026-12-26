@@ -125,3 +125,19 @@ def test_gender_rule_follows_the_voice():
     contact = sarvam.gender_rule("gu-IN", sarvam.CONTACT_VOICES["gu-IN"])
     assert "a male voice" in contact and "female" not in contact    # demo contact
     assert sarvam.gender_rule("xx-XX") == ""
+
+
+def test_language_identification_and_script_shortcut(api):
+    api.replies = [Resp(200, {"language_code": "hi-IN", "script_code": "Latn"})]
+    assert sarvam.identify_language("kal subah aa jaunga") == "hi-IN"
+    assert api.calls[-1]["url"].endswith("/text-lid") and api.calls[-1]["json"] == {"input": "kal subah aa jaunga"}
+    api.replies = [Resp(200, {"language_code": "ur-IN"})]
+    assert sarvam.identify_language("some other language") is None  # not one Kuroko can speak
+    assert sarvam.script_language("நாளைக்கு வரேன்") == "ta-IN"
+    assert sarvam.script_language("कल आऊँगा") is None and sarvam.script_language("ok kal") is None  # shared scripts
+
+
+def test_saaras_can_work_out_the_spoken_language(api):
+    api.replies = [Resp(200, {"transcript": "kal aaunga", "language_code": "hi-IN"})]
+    assert sarvam.transcribe(b"wav", "a.wav", "auto") == "kal aaunga"
+    assert api.calls[-1]["data"]["language_code"] == "unknown"
