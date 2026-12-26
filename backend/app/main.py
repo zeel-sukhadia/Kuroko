@@ -277,7 +277,7 @@ def task_out(t: Task, full: bool = True) -> dict:
         return out
     active = engine.active_call(t)
     return {**out,
-            "required_info": [{k: i.get(k) for k in ("key", "description", "status", "value", "evidence", "confidence")}
+            "required_info": [{k: i.get(k) for k in ("key", "description", "question", "status", "value", "evidence", "confidence")}
                               for i in t.required_info],
             "missing_inputs": t.missing_inputs, "risk_flags": t.risk_flags,
             "pending_turn": bool(t.checkpoint.get("pending_turn")), "report": engine.call_report(t),
@@ -580,6 +580,24 @@ def turn_audio(tid: str, turn_id: str, user: User = Depends(current_user), db: D
     if not turn:
         raise HTTPException(404, "Turn not found")
     return Response(sarvam.synthesize(turn.text, turn.language or task.recipient_language), media_type="audio/mpeg")
+
+
+# The mascot's hello, one fixed line per language. Fixed, so this is never an open text-to-speech endpoint.
+KUROKO_HELLO = {
+    "en-IN": "Hello!", "hi-IN": "नमस्ते!", "gu-IN": "નમસ્તે!", "ta-IN": "வணக்கம்!", "te-IN": "నమస్కారం!", "kn-IN": "ನಮಸ್ಕಾರ!",
+    "ml-IN": "നമസ്കാരം!", "mr-IN": "नमस्कार!", "bn-IN": "নমস্কার!", "pa-IN": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ!", "od-IN": "ନମସ୍କାର!",
+}
+_hello_audio: dict[str, bytes] = {}
+
+
+@app.get("/api/kuroko/hello/{language}")
+def kuroko_hello(language: str, user: User = Depends(current_user)):
+    """Kuroko saying hello in one of its languages (Bulbul). Each line is made once and then reused."""
+    if language not in KUROKO_HELLO:
+        raise HTTPException(404, "Kuroko doesn't speak that language yet")
+    if language not in _hello_audio:
+        _hello_audio[language] = sarvam.synthesize(KUROKO_HELLO[language], language)
+    return Response(_hello_audio[language], media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/tasks/{tid}/summary/audio")

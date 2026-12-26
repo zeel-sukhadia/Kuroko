@@ -52,7 +52,7 @@ def test_strict_schema_is_self_contained():
                 walk(v)
     walk(s)
     update = s["properties"]["updates"]["items"]
-    assert update["properties"]["status"]["enum"] == ["confirmed", "estimate", "uncertain", "refused"]
+    assert update["properties"]["status"]["enum"] == ["confirmed", "estimate", "uncertain", "refused", "skipped"]
 
 
 def test_invalid_json_gets_one_repair_round(api):
