@@ -1,120 +1,241 @@
-import { useCallback, useEffect, useState } from "react";
-import { Approval, Contact, FACT_LABEL, LIVE_STATES, Me, Meta, Task, TaskState, api } from "./api";
-import { ErrorNotice, ListenButton, StateTag, VoiceButton, fmtTime, useAction, PhoneInput } from "./ui";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Approval, Contact, FACT_LABEL, Me, Meta, Task, TaskState, api } from "./api";
+import CallPanel, { Answerer, AnswererPicker, Bubble, DialPhase, aiCanAnswer, loadAnswerer, ringback, saveAnswerer, useSubtitles, wait } from "./Call";
+import { ErrorNotice, Icon, ListenButton, PhoneInput, StateTag, VoiceButton, fmtTime, initials, useAction } from "./ui";
 
-const STEPS = ["Plan", "Approve", "Call", "Verify", "Result"];
+const STEPS = ["Plan", "Your OK", "Call", "Report"];
 const STEP_OF: Record<TaskState, number> = {
-  NEW: 0, PLANNING: 0, AWAITING_INPUT: 0, AWAITING_APPROVAL: 1, CALLING: 2, CLARIFYING: 2, WAITING_RETRY: 2,
-  VERIFYING: 3, WAITING_FOLLOW_UP: 4, COMPLETED: 4, NEEDS_HUMAN_HELP: -1, FAILED: -1, CANCELLED: -1,
+  NEW: 0, PLANNING: 0, AWAITING_INPUT: 0, AWAITING_APPROVAL: 1, CALLING: 2, CLARIFYING: 2, VERIFYING: 2, WAITING_RETRY: 2,
+  WAITING_FOLLOW_UP: 3, COMPLETED: 3, NEEDS_HUMAN_HELP: -1, FAILED: -1, CANCELLED: -1,
 };
+const TERMINAL: TaskState[] = ["COMPLETED", "FAILED", "CANCELLED"];
+const PROBLEM: TaskState[] = ["NEEDS_HUMAN_HELP", "FAILED", "WAITING_RETRY"];
 
 export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: Meta }) {
   const [task, setTask] = useState<Task | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [dial, setDial] = useState<DialPhase>(null);          // ringing, before the call is answered
+  const [answerer, setAnswerer] = useState<Answerer>(() => loadAnswerer(meta));
+  const [justEnded, setJustEnded] = useState(false);          // read the report aloud once, right after the call
   const act = useAction();
+  const seq = useRef(0);                                      // drops a slow refresh that an action has overtaken
+  const alive = useRef(true);
+  const stopRing = useRef<(() => void) | null>(null);
 
-  const load = useCallback(() => api.task(id).then((t) => { setTask(t); setLoadError(null); }).catch((e) => setLoadError(e.message)), [id]);
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    if (!task) return;
-    const t = setInterval(load, LIVE_STATES.includes(task.state) ? 2500 : 10000);
-    return () => clearInterval(t);
-  }, [task?.state, load]);
+    alive.current = true;
+    return () => { alive.current = false; stopRing.current?.(); };
+  }, []);
 
-  if (!task) return loadError ? <ErrorNotice error={loadError} /> : <p className="loading">Loading task</p>;
-  const doit = (fn: () => Promise<Task>) => act.run(async () => setTask(await fn()));
-  const terminal = ["COMPLETED", "FAILED", "CANCELLED"].includes(task.state);
-  const lang = (c: string | null) => (c ? meta.languages[c] ?? c : "Unknown");
+  const apply = useCallback((t: Task) => { seq.current++; setTask(t); }, []);
+  const load = useCallback(() => {
+    const mine = seq.current;
+    return api.task(id)
+      .then((t) => { if (mine === seq.current) { setTask(t); setLoadError(null); } })
+      .catch((e) => setLoadError(e.message));
+  }, [id]);
+  useEffect(() => { void load(); }, [load]);
+
+  const onCall = dial !== null || !!task?.active_call; // the call screen keeps itself up to date
+  useEffect(() => {
+    if (!task || onCall || TERMINAL.includes(task.state)) return;
+    const t = setInterval(load, task.state === "PLANNING" || task.state === "NEW" ? 2000 : 10000);
+    return () => clearInterval(t);
+  }, [task?.state, onCall, load]);
+
+  if (!task) return loadError ? <ErrorNotice error={loadError} /> : <p className="loading">Opening your call</p>;
+
+  const doit = (fn: () => Promise<Task>) => act.run(async () => apply(await fn()));
+  const pickAnswerer = (a: Answerer) => { setAnswerer(a); saveAnswerer(a); };
+
+  /** Approve, then show the call being placed: dial, ring, connect. */
+  const placeCall = (a: Approval) => act.run(async () => {
+    seq.current++;
+    setJustEnded(false);
+    setDial("dialing");
+    const placed = api.decide(task.id, a.id, { decision: "approve" }); // Kuroko writes its opening line while it rings
+    placed.catch(() => {}); // handled when awaited below
+    try {
+      await wait(1100);
+      if (!alive.current) return;
+      setDial("ringing");
+      stopRing.current = ringback();
+      const from = Date.now();
+      const t = await placed;
+      await wait(Math.max(0, 3200 - (Date.now() - from)));
+      if (alive.current) apply(t);
+    } finally {
+      stopRing.current?.();
+      stopRing.current = null;
+      if (alive.current) setDial(null);
+    }
+  });
+
+  const terminal = TERMINAL.includes(task.state);
+  const lang = (c: string | null) => (c ? meta.languages[c] ?? c : "Not chosen yet");
   const step = STEP_OF[task.state];
+  const who = task.contact.name || task.contact.phone || "Your call";
+  const pending = task.approvals.find((x) => x.status === "pending");
 
   return (
-    <>
-      <section className="split">
-        <div className="plane plane-yellow stack">
-          <div className="row"><StateTag state={task.state} />{task.active_call && <span className="state" data-tone="live">● Simulated call</span>}</div>
-          <h1 className="h2">{task.goal_for_requester || task.original_request}</h1>
-          {task.goal_for_requester && <p className="small">You said: “{task.original_request}”</p>}
+    <div className="task">
+      <a className="back" href="#/"><Icon name="back" size={18} /> All calls</a>
+
+      <header className="task-head">
+        <span className="avatar" aria-hidden>{initials(who)}</span>
+        <div className="task-title">
+          <h1 className="h2">{who}</h1>
+          <p className="muted">{task.goal_for_requester || task.original_request}</p>
         </div>
-        <div className="plane stack">
-          <dl className="stack" style={{ margin: 0 }}>
-            <div><dt className="label">Calling</dt><dd style={{ margin: 0 }}>{task.contact.name || "—"} {task.contact.phone && <span className="small">· {task.contact.phone}</span>}
-              {task.contact.status !== "confirmed" && <span className="small"> ({task.contact.status === "unconfirmed" ? "new number" : task.contact.status})</span>}</dd></div>
-            <div><dt className="label">Languages</dt><dd style={{ margin: 0 }}>You: {lang(task.requester_language)} · Them: {lang(task.recipient_language)}</dd></div>
-            {task.next_action && <div><dt className="label">Next</dt><dd style={{ margin: 0 }}>{task.next_action}</dd></div>}
-          </dl>
-        </div>
-      </section>
+        <StateTag state={task.state} />
+      </header>
 
       <ol className="steps" aria-label="Progress">
         {STEPS.map((s, i) => (
-          <li key={s} className="step" data-at={step < 0 ? "todo" : i < step ? "done" : i === step ? "now" : "todo"}
-            aria-current={i === step ? "step" : undefined} style={{ listStyle: "none" }}>
-            <div className="n">{i + 1}</div><div className="t">{s}</div>
-          </li>
+          <li key={s} className="step" aria-current={i === step ? "step" : undefined}
+            data-at={step < 0 ? "todo" : task.state === "COMPLETED" || i < step ? "done" : i === step ? "now" : "todo"}>{s}</li>
         ))}
       </ol>
 
-      {task.status_detail && <div className={`notice ${["NEEDS_HUMAN_HELP", "FAILED", "WAITING_RETRY"].includes(task.state) ? "notice-error" : "notice-info"}`} role="status">{task.status_detail}</div>}
       <ErrorNotice error={act.error} />
 
-      {task.state === "PLANNING" && <p className="loading" role="status">Working out what to ask…</p>}
-      {task.state === "AWAITING_INPUT" && <InputsPanel task={task} me={me} meta={meta} busy={act.busy} onSubmit={(b) => doit(() => api.inputs(task.id, b))} />}
-      {task.state === "AWAITING_APPROVAL" && <ApprovalPanel task={task} meta={meta} busy={act.busy}
-        onDecide={(a, b) => doit(() => api.decide(task.id, a.id, b))} />}
-      {task.active_call && <SimConsole task={task} meta={meta} busy={act.busy} doit={doit} />}
-      {task.state === "WAITING_RETRY" && (
-        <section className="plane plane-red stack">
-          <h2 className="h3">The call didn't go through.</h2>
-          <p>Answers already collected are saved, and the next call picks up from there.</p>
-          <div className="row"><button className="btn" disabled={act.busy} onClick={() => void doit(() => api.retry(task.id))}>Call again <span className="arrow" aria-hidden>→</span></button></div>
-        </section>
-      )}
-      {task.state === "WAITING_FOLLOW_UP" && <FollowUpPanel task={task} busy={act.busy} doit={doit} />}
-      {task.state === "NEEDS_HUMAN_HELP" && <HelpPanel task={task} me={me} meta={meta} busy={act.busy} doit={doit} />}
-
-      {task.result_summary && (
-        <section className="split">
-          <div className="plane stack">
-            <p className="eyebrow">Result, in {lang(task.requester_language)}</p>
-            <p style={{ fontSize: 22, fontWeight: 650, lineHeight: 1.4 }} lang={task.requester_language.slice(0, 2)}>{task.result_summary}</p>
-            <ListenButton url={api.summaryAudioUrl(task.id)} enabled={meta.sarvam_ready} />
-          </div>
-          <div className="plane plane-quiet small">Facts marked <b>Confirmed</b> were stated clearly and checked back with them. <b>Estimates</b> are approximate. <b>Not answered</b> means they couldn't or wouldn't say. Nothing is guessed.</div>
-        </section>
-      )}
-
-      {task.required_info.length > 0 && (
-        <section>
-          <div className="plane" style={{ borderTop: "var(--seam)", borderBottom: "var(--rule)" }}><h2 className="h3">What I need to find out</h2></div>
-          <div className="facts">
-            {task.required_info.map((f) => (
-              <div key={f.key} className="fact" data-status={f.status}>
-                <div className="status">{FACT_LABEL[f.status] ?? f.status}</div>
-                <div className="small" style={{ marginTop: 8 }}>{f.description}</div>
-                {f.value && <div className="value">{f.value}</div>}
-                {f.evidence && <div className="evidence">They said: “{f.evidence}”</div>}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <Transcript task={task} meta={meta} />
-
-      <section className="plane stack" style={{ borderTop: "var(--seam)" }}>
-        <div className="row">
-          {!terminal && task.state !== "NEEDS_HUMAN_HELP" && <button className="btn" disabled={act.busy} onClick={() => void doit(() => api.takeover(task.id))}>I'll handle it myself</button>}
-          {!terminal && <button className="btn btn-red" disabled={act.busy} onClick={() => void doit(() => api.cancel(task.id))}>Cancel task</button>}
-          {!task.active_call && <DeleteButton id={task.id} />}
+      <div className="task-grid">
+        <div className="stack">
+          {onCall ? (
+            <CallPanel task={task} meta={meta} dial={dial} answerer={answerer} onAnswerer={pickAnswerer}
+              onTask={apply} onEnded={() => setJustEnded(true)} />
+          ) : (
+            <>
+              {task.status_detail && task.state !== "COMPLETED" && task.state !== "AWAITING_APPROVAL" && (
+                <div className={`notice ${PROBLEM.includes(task.state) ? "notice-error" : ""}`} role="status">{task.status_detail}</div>
+              )}
+              {(task.state === "PLANNING" || task.state === "NEW") && (
+                <section className="card"><p className="loading" role="status">Kuroko is working out what to ask…</p></section>
+              )}
+              {task.state === "AWAITING_INPUT" && <InputsPanel task={task} me={me} meta={meta} busy={act.busy} onSubmit={(b) => doit(() => api.inputs(task.id, b))} />}
+              {task.state === "AWAITING_APPROVAL" && pending && (
+                <ApprovalPanel approval={pending} who={who} me={me} meta={meta} busy={act.busy} answerer={answerer} onAnswerer={pickAnswerer}
+                  onCall={() => void placeCall(pending)}
+                  onDecide={(b) => void doit(() => api.decide(task.id, pending.id, b))} />
+              )}
+              {task.state === "WAITING_RETRY" && (
+                <section className="card stack">
+                  <h2 className="h3">The call didn't finish.</h2>
+                  <p className="muted">The answers so far are saved. The next call picks up from there.</p>
+                  <div className="row"><button className="call-btn" disabled={act.busy} onClick={() => void doit(() => api.retry(task.id))}>
+                    <span className="orb"><Icon name="phone" /></span>Call again</button></div>
+                </section>
+              )}
+              {task.state === "NEEDS_HUMAN_HELP" && <HelpPanel task={task} me={me} meta={meta} busy={act.busy} doit={doit} />}
+              {task.result_summary && <Report task={task} meta={meta} lang={lang(task.requester_language)} autoPlay={justEnded} />}
+              {task.state === "WAITING_FOLLOW_UP" && <FollowUpPanel task={task} busy={act.busy} doit={doit} />}
+              <Transcript task={task} meta={meta} />
+            </>
+          )}
         </div>
-        <details>
-          <summary className="label" style={{ cursor: "pointer" }}>Activity log</summary>
-          <ul className="small" style={{ paddingLeft: 18 }}>
-            {task.events.map((e, i) => <li key={i}>{fmtTime(e.at)} · {e.actor === me.id ? "you" : e.actor} · {e.kind}{e.detail?.to ? ` → ${e.detail.to}` : ""}{e.detail?.decision ? `: ${e.detail.decision}` : ""}</li>)}
-          </ul>
-        </details>
-      </section>
-    </>
+
+        <aside className="stack">
+          <Facts task={task} />
+          <section className="card">
+            <dl className="details">
+              <div><dt>You asked</dt><dd lang={task.requester_language.slice(0, 2)}>{task.original_request}</dd></div>
+              <div><dt>Calling</dt><dd>{[task.contact.name, task.contact.phone].filter(Boolean).join(" · ") || "Not set yet"}
+                {task.contact.status === "unconfirmed" && <span className="muted small"> (new number)</span>}</dd></div>
+              <div><dt>Languages</dt><dd>You: {lang(task.requester_language)} · Them: {lang(task.recipient_language)}</dd></div>
+            </dl>
+          </section>
+          <div className="more">
+            {!terminal && task.state !== "NEEDS_HUMAN_HELP" && <button className="btn btn-quiet btn-sm" disabled={act.busy} onClick={() => void doit(() => api.takeover(task.id))}>I'll call them myself</button>}
+            {!terminal && <button className="btn btn-quiet btn-sm" disabled={act.busy} onClick={() => void doit(() => api.cancel(task.id))}>Cancel</button>}
+            {!onCall && <DeleteButton id={task.id} />}
+            <details className="history">
+              <summary>History</summary>
+              <ul>
+                {task.events.map((e, i) => <li key={i}>{fmtTime(e.at)} · {e.actor === me.id ? "you" : e.actor} · {e.kind}{e.detail?.to ? ` → ${e.detail.to}` : ""}{e.detail?.decision ? `: ${e.detail.decision}` : ""}</li>)}
+              </ul>
+            </details>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function Facts({ task }: { task: Task }) {
+  if (!task.required_info.length) return null;
+  const asked = task.turns.length > 0;
+  return (
+    <section className="card stack">
+      <h2 className="h3">{asked ? "What Kuroko found out" : "What Kuroko will find out"}</h2>
+      <ul className="facts">
+        {task.required_info.map((f) => (
+          <li key={f.key} className="fact" data-status={f.status}>
+            <span className="fact-status">{FACT_LABEL[f.status] ?? f.status}</span>
+            <span className="fact-q">{f.description}</span>
+            {f.value && <b className="fact-a">{f.value}</b>}
+            {f.evidence && <span className="fact-quote">They said: “{f.evidence}”</span>}
+          </li>
+        ))}
+      </ul>
+      {asked && <p className="hint">Confirmed means they said it clearly and Kuroko checked it back with them. Nothing is guessed.</p>}
+    </section>
+  );
+}
+
+function Report({ task, meta, lang, autoPlay }: { task: Task; meta: Meta; lang: string; autoPlay: boolean }) {
+  useEffect(() => {
+    if (!autoPlay || !meta.sarvam_ready) return;
+    const a = new Audio(api.summaryAudioUrl(task.id));
+    void a.play().catch(() => {});
+    return () => a.pause();
+  }, [autoPlay, meta.sarvam_ready, task.id]);
+  return (
+    <section className="card report stack">
+      <p className="kicker">Kuroko's report, in {lang}</p>
+      <p className="report-text" lang={task.requester_language.slice(0, 2)}>{task.result_summary}</p>
+      <ListenButton url={api.summaryAudioUrl(task.id)} enabled={meta.sarvam_ready} />
+    </section>
+  );
+}
+
+function ApprovalPanel({ approval, who, me, meta, busy, answerer, onAnswerer, onCall, onDecide }: {
+  approval: Approval; who: string; me: Me; meta: Meta; busy: boolean; answerer: Answerer; onAnswerer: (a: Answerer) => void;
+  onCall: () => void; onDecide: (b: { decision: "reject" | "edit"; instruction?: string; contact_phone?: string }) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [phone, setPhone] = useState("");
+  const p = approval.payload;
+  const name = p.contact_name || p.phone || who;
+  const asks = (p.ask_for as string[] | undefined) ?? [];
+  return (
+    <section className="card approve stack">
+      <p className="kicker">Ready when you are</p>
+      <h2 className="h1">Call {name} in {meta.languages[p.recipient_language] ?? "their language"}?</h2>
+      <p className="muted">Kuroko will say it's an AI assistant calling for {me.display_name || "you"}, and ask about:</p>
+      <ul className="asks">{asks.map((q) => <li key={q}>{q}</li>)}</ul>
+      {p.pending_commitment && <p><b>It will agree to:</b> {p.pending_commitment}</p>}
+      {approval.reasons.length > 0 && <p className="hint">Why Kuroko is asking: {approval.reasons.join(" ")}</p>}
+
+      <div className="rehearsal">
+        <span>This is a rehearsal call. No real phone rings yet{aiCanAnswer(meta) ? `, so choose who answers as ${name}:` : `, so you answer as ${name}.`}</span>
+        {aiCanAnswer(meta) && <AnswererPicker who={name} value={answerer} onChange={onAnswerer} />}
+      </div>
+
+      <div className="row">
+        <button className="call-btn" disabled={busy} onClick={onCall}><span className="orb"><Icon name="phone" /></span>Call now</button>
+        <button className="btn btn-quiet" disabled={busy} onClick={() => setEditing(!editing)} aria-expanded={editing}>{editing ? "Close" : "Change something"}</button>
+        <button className="btn btn-quiet" disabled={busy} onClick={() => onDecide({ decision: "reject" })}>Don't call</button>
+      </div>
+      {editing && (
+        <form className="stack" onSubmit={(e) => { e.preventDefault(); onDecide({ decision: "edit", instruction: instruction || undefined, contact_phone: phone || undefined }); }}>
+          <label className="field"><span>What should Kuroko do differently?</span>
+            <textarea className="input" value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="e.g. Also ask whether seat 12 is still free" /></label>
+          <label className="field"><span>Or call a different number</span><PhoneInput value={phone} onChange={setPhone} /></label>
+          <div className="row"><button className="btn btn-primary" disabled={busy || (!instruction && !phone)}>Update the plan</button></div>
+        </form>
+      )}
+    </section>
   );
 }
 
@@ -136,149 +257,59 @@ function InputsPanel({ task, me, meta, busy, onSubmit }: {
   const matches = contacts.filter((c) => c.name.toLowerCase() === (task.contact.name ?? "").toLowerCase());
 
   return (
-    <form className="split" onSubmit={(e) => {
+    <form className="card approve stack" onSubmit={(e) => {
       e.preventDefault();
       onSubmit({ note: note || undefined, recipient_language: rlang || undefined,
         ...(contactId ? { contact_id: contactId } : phone ? { contact_phone: phone, contact_name: name || undefined } : {}) });
     }}>
-      <div className="plane stack">
-        <h2 className="h3">I need a little more before I can call.</h2>
-        {needChoice && (
-          <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
-            <legend className="label">Several contacts are called “{task.contact.name}”. Which one?</legend>
-            {matches.map((c) => (
-              <label key={c.id} className="check"><input type="radio" name="contact" value={c.id} checked={contactId === c.id} onChange={() => setContactId(c.id)} />
-                <span>{c.name} · {c.phone}</span></label>
-            ))}
-          </fieldset>
-        )}
-        {needPhone && (
-          <div className="grid2">
-            <label className="field"><span>Their name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
-            <label className="field"><span>Their phone number</span><PhoneInput value={phone} onChange={setPhone} required /></label>
-          </div>
-        )}
-        {needLang && (
-          <label className="field"><span>Which language should I speak with them?</span>
-            <select className="input" required value={rlang} onChange={(e) => setRlang(e.target.value)}>
-              <option value="">Choose…</option>
-              {Object.entries(meta.languages).map(([c, n]) => <option key={c} value={c}>{n}</option>)}
-            </select></label>
-        )}
-        {questions.length > 0 && (
-          <>
-            <ul style={{ margin: 0, paddingLeft: 20 }}>{questions.map((q) => <li key={q} lang={task.requester_language.slice(0, 2)}>{q}</li>)}</ul>
-            <label className="field"><span>Your answer</span><textarea className="input" value={note} onChange={(e) => setNote(e.target.value)} required /></label>
-            <VoiceButton language={me.language!} onText={(t) => setNote((n) => (n ? n + " " : "") + t)} enabled={meta.sarvam_ready} label="Answer by voice" />
-          </>
-        )}
-      </div>
-      <div className="plane plane-yellow stack" style={{ alignContent: "end" }}>
-        <p className="small">I only ask for details I can't proceed without.</p>
-        <button className="btn btn-blue" disabled={busy || (needChoice && !contactId)}>Continue <span className="arrow" aria-hidden>→</span></button>
-      </div>
-    </form>
-  );
-}
-
-function ApprovalPanel({ task, meta, busy, onDecide }: {
-  task: Task; meta: Meta; busy: boolean;
-  onDecide: (a: Approval, b: { decision: "approve" | "reject" | "edit"; instruction?: string; contact_phone?: string }) => void;
-}) {
-  const a = task.approvals.find((x) => x.status === "pending");
-  const [editing, setEditing] = useState(false);
-  const [instruction, setInstruction] = useState("");
-  const [phone, setPhone] = useState("");
-  if (!a) return null;
-  const p = a.payload;
-  return (
-    <section className="split">
-      <div className="plane plane-red stack">
-        <p className="eyebrow">Your approval is needed</p>
-        <h2 className="display" style={{ fontSize: "clamp(40px, 6cqi, 76px)" }}>Make this call?</h2>
-        <ul style={{ margin: 0, paddingLeft: 20, fontWeight: 650 }}>{a.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
-        <div style={{ display: "grid", justifyItems: "start" }}>
-          <button className="circle-btn circle-sm" disabled={busy} onClick={() => onDecide(a, { decision: "approve" })}>
-            <span className="glyph" aria-hidden>→</span><span>Approve</span>
-          </button>
-        </div>
-      </div>
-      <div className="plane stack">
-        <dl className="stack" style={{ margin: 0 }}>
-          <div><dt className="label">Who</dt><dd style={{ margin: 0 }}>{p.contact_name || "—"} · {p.phone}</dd></div>
-          <div><dt className="label">Language</dt><dd style={{ margin: 0 }}>{meta.languages[p.recipient_language] ?? "Unknown"}</dd></div>
-          <div><dt className="label">Goal</dt><dd style={{ margin: 0 }}>{p.goal}</dd></div>
-          <div><dt className="label">Will ask about</dt><dd style={{ margin: 0 }}><ul style={{ margin: 0, paddingLeft: 20 }}>{(p.ask_for as string[]).map((q) => <li key={q}>{q}</li>)}</ul></dd></div>
-          {p.pending_commitment && <div><dt className="label">Agree to</dt><dd style={{ margin: 0, fontWeight: 750 }}>{p.pending_commitment}</dd></div>}
-        </dl>
-        <div className="row">
-          <button className="btn" disabled={busy} onClick={() => setEditing(!editing)} aria-expanded={editing}>{editing ? "Close editor" : "Edit"}</button>
-          <button className="btn" disabled={busy} onClick={() => onDecide(a, { decision: "reject" })}>Reject</button>
-        </div>
-        {editing && (
-          <form className="stack" onSubmit={(e) => { e.preventDefault(); onDecide(a, { decision: "edit", instruction: instruction || undefined, contact_phone: phone || undefined }); }}>
-            <label className="field"><span>Change the instructions</span><textarea className="input" value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="e.g. Also ask whether seat 12 is still free" /></label>
-            <label className="field"><span>Or use a different number</span><PhoneInput value={phone} onChange={setPhone} /></label>
-            <button className="btn btn-blue" disabled={busy || (!instruction && !phone)}>Re-plan with changes</button>
-          </form>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function SimConsole({ task, meta, busy, doit }: { task: Task; meta: Meta; busy: boolean; doit: (fn: () => Promise<Task>) => unknown }) {
-  const [text, setText] = useState("");
-  const [key, setKey] = useState(() => crypto.randomUUID());
-  const call = task.active_call!;
-  const rl = task.recipient_language ?? "en-IN";
-  const send = () => doit(async () => {
-    const t = await api.simReply(task.id, call.id, text, key);
-    setText(""); setKey(crypto.randomUUID());
-    return t;
-  });
-  return (
-    <section className="split on-blue">
-      <form className="plane plane-blue stack" onSubmit={(e) => { e.preventDefault(); void send(); }}>
-        <p className="eyebrow">Simulated call · you are the person being called</p>
-        <h2 className="h3">Reply as {task.contact.name || "the recipient"}, in {meta.languages[rl] ?? rl}</h2>
-        <label className="field"><span>What they say</span>
-          <textarea className="input" style={{ color: "#000" }} value={text} onChange={(e) => setText(e.target.value)} required lang={rl.slice(0, 2)} /></label>
-        <div className="row" style={{ alignItems: "start" }}>
-          <button className="btn" disabled={busy || !text.trim()}>{busy ? "Agent is thinking…" : "Send reply"} <span className="arrow" aria-hidden>→</span></button>
-          <VoiceButton language={rl} onText={(t) => setText(t)} enabled={meta.sarvam_ready} label="Speak reply" />
-        </div>
-        {task.pending_turn && <p className="small">The last reply was saved but not processed yet (the model was unavailable). Send it again to retry.</p>}
-      </form>
-      <div className="plane stack">
-        <p className="label">Simulate a network event</p>
-        <p className="small">These stand in for real call-status events so you can test recovery.</p>
-        <div className="row">
-          {[["disconnected", "Drop the call"], ["no_answer", "No answer"], ["busy", "Busy"], ["rejected", "Declined"]].map(([o, l]) => (
-            <button key={o} className="btn" disabled={busy} onClick={() => void doit(() => api.simOutcome(task.id, call.id, o))}>{l}</button>
+      <p className="kicker">One thing first</p>
+      <h2 className="h2">Kuroko needs a little more before it calls.</h2>
+      {needChoice && (
+        <fieldset className="stack">
+          <legend>More than one saved contact is called “{task.contact.name}”. Which one?</legend>
+          {matches.map((c) => (
+            <label key={c.id} className="row"><input type="radio" name="contact" value={c.id} checked={contactId === c.id} onChange={() => setContactId(c.id)} />
+              <span>{c.name} · {c.phone}</span></label>
           ))}
+        </fieldset>
+      )}
+      {needPhone && (
+        <div className="grid2">
+          <label className="field"><span>Their name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <label className="field"><span>Their phone number</span><PhoneInput value={phone} onChange={setPhone} required /></label>
         </div>
-      </div>
-    </section>
+      )}
+      {needLang && (
+        <label className="field"><span>Which language do they speak?</span>
+          <select className="input" required value={rlang} onChange={(e) => setRlang(e.target.value)}>
+            <option value="">Choose…</option>
+            {Object.entries(meta.languages).map(([c, n]) => <option key={c} value={c}>{n}</option>)}
+          </select></label>
+      )}
+      {questions.length > 0 && (
+        <>
+          <ul className="asks">{questions.map((q) => <li key={q} lang={task.requester_language.slice(0, 2)}>{q}</li>)}</ul>
+          <label className="field"><span>Your answer</span><textarea className="input" value={note} onChange={(e) => setNote(e.target.value)} required /></label>
+          <VoiceButton language={me.language!} onText={(t) => setNote((n) => (n ? n + " " : "") + t)} enabled={meta.sarvam_ready} label="Or say it" />
+        </>
+      )}
+      <div className="row"><button className="btn btn-primary" disabled={busy || (needChoice && !contactId)}>Continue <Icon name="arrow" /></button></div>
+    </form>
   );
 }
 
 function FollowUpPanel({ task, busy, doit }: { task: Task; busy: boolean; doit: (fn: () => Promise<Task>) => unknown }) {
   return (
-    <section className="split">
-      <div className="plane plane-yellow stack">
-        <p className="eyebrow">{task.follow_up_due ? "Follow-up time is here" : "Follow-up scheduled"}</p>
-        <h2 className="h2">{fmtTime(task.follow_up_at) || "Now"}</h2>
-        <p>{task.follow_up_reason}</p>
-      </div>
-      <div className="plane stack">
-        <label className="check"><input type="checkbox" checked={task.follow_up_authorized} disabled={busy}
-          onChange={(e) => void doit(() => api.authorizeFollowUp(task.id, e.target.checked))} />
-          <span>Call them automatically at that time <span className="small">(your other approval settings still apply)</span></span></label>
-        <div className="row">
-          <button className="btn btn-blue" disabled={busy} onClick={() => void doit(() => api.followUp(task.id, "call"))}>Follow up now <span className="arrow" aria-hidden>→</span></button>
-          <button className="btn" disabled={busy} onClick={() => void doit(() => api.followUp(task.id, "dismiss"))}>No follow-up needed</button>
-        </div>
+    <section className="card stack">
+      <p className="kicker">{task.follow_up_due ? "Time to call back" : "Call back later"}</p>
+      <h2 className="h2">{fmtTime(task.follow_up_at) || "Now"}</h2>
+      {task.follow_up_reason && <p className="muted">{task.follow_up_reason}</p>}
+      <label className="row"><input type="checkbox" checked={task.follow_up_authorized} disabled={busy}
+        onChange={(e) => void doit(() => api.authorizeFollowUp(task.id, e.target.checked))} />
+        <span>Call them at that time without asking me again</span></label>
+      <div className="row">
+        <button className="btn btn-primary" disabled={busy} onClick={() => void doit(() => api.followUp(task.id, "call"))}>Call back now</button>
+        <button className="btn btn-quiet" disabled={busy} onClick={() => void doit(() => api.followUp(task.id, "dismiss"))}>No need to call back</button>
       </div>
     </section>
   );
@@ -287,43 +318,45 @@ function FollowUpPanel({ task, busy, doit }: { task: Task; busy: boolean; doit: 
 function HelpPanel({ task, me, meta, busy, doit }: { task: Task; me: Me; meta: Meta; busy: boolean; doit: (fn: () => Promise<Task>) => unknown }) {
   const [note, setNote] = useState("");
   return (
-    <section className="split">
-      <form className="plane stack" onSubmit={(e) => { e.preventDefault(); void doit(() => api.inputs(task.id, { note })); }}>
-        <h2 className="h3">{task.manual_takeover ? "You're handling this one." : "I'm stuck here and need you to decide."}</h2>
-        <label className="field"><span>Add details or new instructions, and I'll plan again</span>
-          <textarea className="input" value={note} onChange={(e) => setNote(e.target.value)} required /></label>
-        <div className="row">
-          <button className="btn btn-blue" disabled={busy || !note.trim()}>Hand back to the agent <span className="arrow" aria-hidden>→</span></button>
-          <VoiceButton language={me.language!} onText={(t) => setNote((n) => (n ? n + " " : "") + t)} enabled={meta.sarvam_ready} label="Say it" />
-        </div>
-      </form>
-      <div className="plane plane-yellow stack">
+    <form className="card approve stack" onSubmit={(e) => { e.preventDefault(); void doit(() => api.inputs(task.id, { note })); }}>
+      <h2 className="h2">{task.manual_takeover ? "You're handling this one." : "Kuroko is stuck and needs you."}</h2>
+      <label className="field"><span>Tell Kuroko what to do, and it will plan again</span>
+        <textarea className="input" value={note} onChange={(e) => setNote(e.target.value)} required /></label>
+      <VoiceButton language={me.language!} onText={(t) => setNote((n) => (n ? n + " " : "") + t)} enabled={meta.sarvam_ready} label="Or say it" />
+      <div className="row">
+        <button className="btn btn-primary" disabled={busy || !note.trim()}>Hand it back to Kuroko</button>
         {task.contact.phone && <a className="btn" href={`tel:${task.contact.phone}`}>Call {task.contact.name || "them"} yourself</a>}
-        <button className="btn" disabled={busy} onClick={() => void doit(() => api.resolve(task.id))}>Mark as resolved</button>
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => void doit(() => api.resolve(task.id))}>It's sorted</button>
       </div>
-    </section>
+    </form>
   );
 }
 
 function Transcript({ task, meta }: { task: Task; meta: Meta }) {
+  const subs = useSubtitles(task.requester_language, meta.sarvam_ready);
+  const callLang = task.recipient_language || "en-IN";
+  const want = subs.want;
+  useEffect(() => {
+    want(task.turns.filter((t) => (t.language || callLang) !== task.requester_language).map((t) => t.text));
+  }, [task.turns.length, callLang, task.requester_language, want]);
   if (!task.turns.length) return null;
+  const who = task.contact.name || "Them";
   let lastCall = "";
   return (
-    <section>
-      <div className="plane" style={{ borderTop: "var(--seam)", borderBottom: "var(--rule)" }}><h2 className="h3">Conversation</h2></div>
-      <div className="transcript">
+    <section className="card stack">
+      <h2 className="h3">The conversation</h2>
+      <div className="thread thread-static">
         {task.turns.map((t) => {
-          const sep = t.call_id !== lastCall;
+          const call = t.call_id !== lastCall ? task.calls.find((c) => c.id === t.call_id) : undefined;
           lastCall = t.call_id;
-          const call = task.calls.find((c) => c.id === t.call_id);
           return (
             <div key={t.id} style={{ display: "contents" }}>
-              {sep && call && <div className="call-sep">SIMULATED call · {fmtTime(call.created_at)} · {call.status.replace("_", " ")}</div>}
-              <div className="turn" data-speaker={t.speaker}>
-                <span className="who">{t.speaker === "agent" ? "Agent" : task.contact.name || "Recipient"}</span>
-                <span lang={t.language?.slice(0, 2)}>{t.text}</span>
-                {t.speaker === "agent" ? <ListenButton url={api.turnAudioUrl(task.id, t.id)} enabled={meta.sarvam_ready} /> : <span />}
-              </div>
+              {call && <p className="thread-note">Rehearsal call · {fmtTime(call.created_at)}</p>}
+              <Bubble side={t.speaker === "agent" ? "agent" : "them"} who={t.speaker === "agent" ? "Kuroko" : who}
+                tag={t.intent === "clarify" ? "asking again" : t.intent === "verify" ? "checking back" : undefined}
+                text={t.text} lang={(t.language || callLang).slice(0, 2)} sub={subs.get(t.text)}>
+                {t.speaker === "agent" && <ListenButton url={api.turnAudioUrl(task.id, t.id)} enabled={meta.sarvam_ready} />}
+              </Bubble>
             </div>
           );
         })}
@@ -337,10 +370,10 @@ function DeleteButton({ id }: { id: string }) {
   const { busy, error, run } = useAction();
   return (
     <>
-      <button className="btn btn-ghost" disabled={busy} onClick={() => confirm
+      <button className="btn btn-quiet btn-sm btn-danger" disabled={busy} onClick={() => confirm
         ? void run(async () => { await api.deleteTask(id); location.hash = "#/"; })
         : setConfirm(true)}>
-        {confirm ? "Confirm: permanently delete" : "Delete task data"}
+        {confirm ? "Yes, delete it for good" : "Delete"}
       </button>
       {error && <span role="alert" className="small">{error}</span>}
     </>

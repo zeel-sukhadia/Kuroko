@@ -112,6 +112,22 @@ def register(body: Credentials, response: Response, db: DB = Depends(get_db)):
     return out
 
 
+GUEST_DOMAIN = "@guest.kuroko.invalid"  # not a registrable address, so nobody can sign up or sign in with it
+
+
+@app.post("/api/auth/guest")
+def guest(response: Response, db: DB = Depends(get_db)):
+    """A throwaway account so anyone can try the app without signing up. Its password is random and never shown."""
+    user = User(email=f"guest-{secrets.token_hex(8)}{GUEST_DOMAIN}",
+                password_hash=hash_password(secrets.token_urlsafe(24)))
+    db.add(user)
+    db.flush()
+    token = _start_session(db, user, response)
+    out = me_out(user)
+    out["token"] = token
+    return out
+
+
 @app.post("/api/auth/login")
 def login(body: Credentials, response: Response, db: DB = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == body.email.lower()))
@@ -142,7 +158,8 @@ def logout(request: Request, response: Response, db: DB = Depends(get_db)):
 def me_out(u: User) -> dict:
     return {"id": u.id, "email": u.email, "display_name": u.display_name, "language": u.language,
             "approve_every_call": u.approve_every_call, "allow_auto_redial": u.allow_auto_redial,
-            "timezone": u.timezone, "quiet_start_hour": u.quiet_start_hour, "quiet_end_hour": u.quiet_end_hour}
+            "timezone": u.timezone, "quiet_start_hour": u.quiet_start_hour, "quiet_end_hour": u.quiet_end_hour,
+            "guest": u.email.endswith(GUEST_DOMAIN)}
 
 
 class Prefs(BaseModel):
@@ -486,8 +503,9 @@ def sim_outcome(tid: str, body: SimOutcomeIn, user: User = Depends(current_user)
     return task_out(task)
 
 
-# ---------------------------------------------------------------- demo page (screen-recording view)
-# Sarvam 105B plays the person being called so the demo runs hands-free. The agent side is the real engine.
+# ---------------------------------------------------------------- rehearsal stand-in
+# No phone line is connected yet, so a call is a rehearsal. Sarvam 105B can play the person being called,
+# which lets a rehearsal run hands-free. The agent side is the real engine.
 
 CONTACT_SYSTEM = """You are role-playing the person who answers a phone call, for a product demo. The
 caller is an AI assistant. Speak ONLY %s, naturally, 1-2 short spoken sentences, no markdown.
@@ -505,8 +523,8 @@ class ContactLine(BaseModel):
     english: str = Field(min_length=1, max_length=600)
 
 
-@app.post("/api/tasks/{tid}/demo/contact-reply")
-def demo_contact_reply(tid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+@app.post("/api/tasks/{tid}/stand-in/reply")
+def stand_in_reply(tid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
     """The simulated contact's next line (not stored; the client sends it through /sim/reply)."""
     task = own_task(db, user, tid)
     call = engine.active_call(task)
@@ -521,20 +539,23 @@ def demo_contact_reply(tid: str, user: User = Depends(current_user), db: DB = De
         lang_code = task.recipient_language or "en-IN"
         audio = base64.b64encode(sarvam.synthesize(line.text, lang_code, voice)).decode()
     except ProviderError as e:
-        log.warning("demo contact audio failed: %s", e)
-        audio = None  # the demo continues with text only
+        log.warning("stand-in audio failed: %s", e)
+        audio = None  # the rehearsal continues with text only
     return {"text": line.text, "english": line.english, "audio_mp3_b64": audio}
 
 
-class TranslateIn(BaseModel):
+class SubtitlesIn(BaseModel):
     texts: list[str] = Field(min_length=1, max_length=10)
+    target: str = "en-IN"
 
 
-@app.post("/api/demo/translate")
-def demo_translate(body: TranslateIn, user: User = Depends(current_user)):
-    """English subtitles for the demo screen (Mayura). Text only, never spoken."""
+@app.post("/api/subtitles")
+def subtitles(body: SubtitlesIn, user: User = Depends(current_user)):
+    """Subtitles in the requester's language for lines spoken in another one (Mayura). Text only, never spoken."""
+    if body.target not in LANGUAGES:
+        raise HTTPException(422, "Unsupported language")
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return {"english": list(pool.map(sarvam.to_english, body.texts))}
+        return {"subtitles": list(pool.map(lambda t: sarvam.translate(t, body.target), body.texts))}
 
 
 # ---------------------------------------------------------------- speech (Saaras / Bulbul)

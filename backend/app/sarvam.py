@@ -122,17 +122,22 @@ def synthesize(text: str, language: str, voice: str | None = None) -> bytes:
     return audio
 
 
-def to_english(text: str) -> str:
-    """Mayura translation into English, for on-screen subtitles only (capped at Mayura's 1,000 characters)."""
+def translate(text: str, target: str = "en-IN") -> str:
+    """Mayura translation into `target`, for on-screen subtitles only (capped at Mayura's 1,000 characters)."""
     try:
         body = request("mayura", "POST", "/translate", timeout=30, json={
-            "input": text[:1000], "source_language_code": "auto", "target_language_code": "en-IN",
+            "input": text[:1000], "source_language_code": "auto", "target_language_code": target,
             "model": TRANSLATE_MODEL, "mode": "modern-colloquial"})
     except ProviderError as e:
-        # Some lines are already English, which Mayura may refuse as a same-language pair. Show those as they are.
-        if e.status in (400, 422) and not re.search(r"[\u0900-\u0d7f]", text):
+        # A line that is already in the target language may be refused as a same-language pair. Show it as it is.
+        # For English we can tell from the script, so a refused Indic line is still reported as an error.
+        if e.status in (400, 422) and (target != "en-IN" or not re.search(r"[\u0900-\u0d7f]", text)):
             return text
         raise
     if not isinstance(body.get("translated_text"), str):
         raise ProviderError("mayura", "malformed response")
     return body["translated_text"]
+
+
+def to_english(text: str) -> str:
+    return translate(text, "en-IN")

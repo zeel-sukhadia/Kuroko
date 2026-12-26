@@ -1,5 +1,5 @@
 // Service worker: caches the app shell only. /api responses (private task data) are never cached.
-const CACHE = "shell-v2";
+const CACHE = "shell-v3";
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/manifest.webmanifest"])));
@@ -28,7 +28,7 @@ self.addEventListener("push", (e) => {
   const data = e.data ? e.data.json() : { title: "Update", body: "" };
   e.waitUntil(self.registration.showNotification(data.title, {
     body: data.body, icon: "/icon-192.png", badge: "/icon-192.png",
-    data: { url: data.task_id ? `/#/task/${data.task_id}` : "/#/inbox" },
+    data: { url: data.task_id ? `/#/task/${data.task_id}` : "/#/updates" },
   }));
 });
 
