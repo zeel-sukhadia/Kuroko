@@ -267,6 +267,7 @@ def task_out(t: Task, full: bool = True) -> dict:
            "contact": {"name": t.contact_name, "phone": t.contact_phone, "status": t.contact_status,
                        "id": t.contact_id},
            "requester_language": t.requester_language, "recipient_language": t.recipient_language,
+           "recipient_language_confirmed": t.recipient_language_confirmed,
            "next_action": t.next_action, "status_detail": t.status_detail, "result_summary": t.result_summary,
            "follow_up_at": t.follow_up_at, "follow_up_reason": t.follow_up_reason,
            "follow_up_authorized": t.follow_up_authorized, "follow_up_due": bool(t.checkpoint.get("follow_up_due")),
@@ -278,7 +279,7 @@ def task_out(t: Task, full: bool = True) -> dict:
             "required_info": [{k: i.get(k) for k in ("key", "description", "status", "value", "evidence")}
                               for i in t.required_info],
             "missing_inputs": t.missing_inputs, "risk_flags": t.risk_flags,
-            "pending_turn": bool(t.checkpoint.get("pending_turn")),
+            "pending_turn": bool(t.checkpoint.get("pending_turn")), "report": engine.call_report(t),
             "active_call": {"id": active.id, "mode": active.mode} if active else None,
             "calls": [{"id": c.id, "mode": c.mode, "status": c.status, "created_at": c.created_at,
                        "ended_at": c.ended_at, "failure_reason": c.failure_reason} for c in t.calls],

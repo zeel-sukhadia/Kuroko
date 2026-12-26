@@ -120,14 +120,13 @@ function Contacts({ meta }: { meta: Meta }) {
   const [list, setList] = useState<Contact[] | null>(null);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [lang, setLang] = useState("");
   const { busy, error, run } = useAction();
   useEffect(() => { api.contacts().then(setList).catch(() => setList([])); }, []);
 
   return (
     <section className="card stack">
       <h2 className="h3">Saved contacts</h2>
-      <p className="muted small">Kuroko doesn't need to double-check the number for people you've saved.</p>
+      <p className="muted small">Kuroko doesn't double-check the number for people you've saved, and remembers the language each one speaks.</p>
       {list?.length === 0 && <p className="hint">No contacts yet.</p>}
       {!!list?.length && (
         <div>
@@ -143,19 +142,14 @@ function Contacts({ meta }: { meta: Meta }) {
       <form className="stack" onSubmit={(e) => {
         e.preventDefault();
         void run(async () => {
-          const c = await api.addContact({ name, phone, language: lang || null });
-          setList([...(list ?? []), c]); setName(""); setPhone(""); setLang("");
+          const c = await api.addContact({ name, phone, language: null });
+          setList([...(list ?? []), c]); setName(""); setPhone("");
         });
       }}>
         <div className="grid2">
           <label className="field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} required maxLength={120} /></label>
           <label className="field"><span>Phone number</span><PhoneInput value={phone} onChange={setPhone} required /></label>
         </div>
-        <label className="field"><span>The language they speak (optional)</span>
-          <select className="input" value={lang} onChange={(e) => setLang(e.target.value)}>
-            <option value="">Not sure</option>
-            {Object.entries(meta.languages).map(([c, n]) => <option key={c} value={c}>{n}</option>)}
-          </select></label>
         <div className="row"><button className="btn" disabled={busy}><Icon name="plus" size={18} /> Add contact</button></div>
         <ErrorNotice error={error} />
       </form>

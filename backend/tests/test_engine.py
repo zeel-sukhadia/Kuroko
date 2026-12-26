@@ -406,3 +406,70 @@ def test_phone_must_be_exactly_10_digits():
         assert normalize_phone(ok) == "+919876543210", ok
     for bad in ["987654321", "98765432101", "+1 2025550123", "+4498765432101", "98765abcde"]:
         assert normalize_phone(bad) is None, bad
+
+
+# ---------------------------------------------------------------- the other person's language is detected
+
+def test_language_is_never_asked_and_starts_from_a_guess(db, user, fake):
+    fake.plan["recipient_language"] = None  # nothing in the request hints at their language
+    task = make_task(db, user)
+    plan(db, task, user)
+    assert task.state == "CALLING" and task.missing_inputs == []  # straight to the call, no question
+    assert task.recipient_language == user.language and not task.recipient_language_confirmed
+    assert "language they prefer" not in last_move(fake)  # the opening doesn't quiz them either
+
+
+def test_reply_in_another_script_switches_the_call(db, user, fake):
+    task = started(db, user, fake)  # the call opened in Tamil
+    reply(db, task, user, "હા બોલો, શું કામ છે?", {})
+    assert task.recipient_language == "gu-IN" and task.recipient_language_confirmed
+    assert task.turns[-2].language == "gu-IN" and task.turns[-1].language == "gu-IN"
+    assert "Gujarati" in fake.composed[-1]["system"]
+    assert "restate in one sentence who you are" in last_move(fake)
+    assert "language_switched" not in task.checkpoint  # said once, not on every later line
+
+
+def test_romanized_reply_is_identified_by_sarvam(db, user, fake, monkeypatch):
+    task = started(db, user, fake)
+    asked = []
+    monkeypatch.setattr(engine.sarvam, "identify_language", lambda text: asked.append(text) or "hi-IN")
+    reply(db, task, user, "haan ji", {})  # too short to judge: no request, no switch
+    assert asked == [] and task.recipient_language == "ta-IN"
+    reply(db, task, user, "Haan boliye, kya kaam hai?", {})
+    assert asked == ["Haan boliye, kya kaam hai?"] and task.recipient_language == "hi-IN"
+
+
+def test_call_carries_on_when_detection_is_unavailable(db, user, fake):
+    task = started(db, user, fake)  # no Sarvam key in tests, so identification fails
+    reply(db, task, user, "Haan boliye, kya kaam hai?", {})
+    assert task.recipient_language == "ta-IN" and task.state in engine.ACTIVE_CALL
+
+
+# ---------------------------------------------------------------- call report
+
+def test_no_report_before_a_call_has_ended(db, user, fake):
+    task = started(db, user, fake)
+    assert engine.call_report(task) is None
+
+
+def test_call_report_counts_what_happened(db, user, fake):
+    task = started(db, user, fake)
+    reply(db, task, user, "பஸ் பக்கத்துல இருக்கு", {"updates": [upd(ARRIVAL, "uncertain", "nearby")]})
+    reply(db, task, user, "சுமார் 15 நிமிஷம்", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes")]})
+    reply(db, task, user, "ஆமா", {"signals": {"readback_confirmed": True}})
+    assert task.state == "COMPLETED"
+    r = engine.call_report(task)
+    assert (r["calls"], r["connected"], r["last_status"]) == (1, 1, "completed")
+    assert r["answers"] == {"total": 1, "confirmed": 0, "estimate": 1, "open": 0}
+    assert r["asked_again"] == 1 and r["read_back"] is True
+    assert r["lines"] == {"kuroko": 4, "them": 3}  # opening, follow-up, read-back, goodbye
+    assert r["language"] == {"start": "ta-IN", "end": "ta-IN"} and r["seconds"] >= 0
+
+
+def test_call_report_for_a_call_that_never_connected(db, user, fake):
+    task = started(db, user, fake)
+    engine.call_outcome(db, task, user, engine.active_call(task).id, "no_answer")
+    db.commit()
+    r = engine.call_report(task)
+    assert (r["calls"], r["connected"], r["seconds"], r["read_back"]) == (1, 0, 0, None)
+    assert r["answers"]["open"] == 1
