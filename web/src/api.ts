@@ -18,7 +18,7 @@ export interface Meta {
   models: { stt: string; tts: string; translate: string; llm: string; talk: string };
 }
 export interface Contact { id: string; name: string; phone: string; language: string | null; opted_out: boolean }
-export interface InfoItem { key: string; description: string; status: string; value: string | null; evidence: string | null }
+export interface InfoItem { key: string; description: string; status: string; value: string | null; evidence: string | null; confidence: number | null }
 export interface Turn { id: string; call_id: string; speaker: "agent" | "recipient"; text: string; language: string | null; intent: string | null; created_at: string }
 export interface Approval { id: string; status: string; payload: Record<string, any>; reasons: string[]; created_at: string; decided_at: string | null }
 export interface Call { id: string; mode: string; status: string; created_at: string; ended_at: string | null; failure_reason: string | null }
@@ -35,6 +35,15 @@ export interface CallReport {
   answers: { total: number; confirmed: number; estimate: number; open: number };
   asked_again: number; read_back: boolean | null; lines: { kuroko: number; them: number };
   language: { start: string | null; end: string | null };
+  confidence: number | null; timeline: Timeline | null;
+}
+export type Grade = "clear" | "approximate" | "unclear" | "talk";
+export type MarkKind = "answer" | "asked_again" | "read_back" | "language";
+/** How the last conversation unfolded. Times are seconds from the start of that call. */
+export interface Timeline {
+  call_id: string; seconds: number;
+  parts: { turn: string; at: number; to: number; grade: Grade; confidence: number | null }[];
+  marks: { kind: MarkKind; at: number; turn: string; note: string | null }[];
 }
 export interface Task extends TaskSummary {
   required_info: InfoItem[]; missing_inputs: string[]; risk_flags: string[]; pending_turn: boolean; report: CallReport | null;

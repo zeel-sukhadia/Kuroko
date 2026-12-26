@@ -51,6 +51,8 @@
   --aka-dim: #351517;
   --aka-text: #ff9a9d;
   --gold: #e8b84a;
+  --sora: #7db4f0;
+  --fuji: #b79df2;
   --r: 20px;
   --r-sm: 12px;
   --display: "Host Grotesk", ui-sans-serif, system-ui, sans-serif;
@@ -276,6 +278,14 @@ select.input option { background: var(--panel); color: var(--text); }
 
 .approve { border-color: #5e3622; background: linear-gradient(180deg, #25170f, var(--panel) 70%); }
 .asks { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.stack-sm { display: grid; gap: 6px; }
+.stack-sm > p { margin: 0; }
+.pills { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.pills li { padding: 5px 11px; border-radius: 99px; border: 1px solid var(--line-2); background: var(--ink); font-size: 13px; color: var(--muted); }
+.why { font-size: 13.5px; color: var(--muted); }
+.why summary { cursor: pointer; width: fit-content; padding: 4px 0; }
+.why summary:hover { color: var(--text); }
+.why ul { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 3px; }
 .rehearsal { display: grid; gap: 10px; padding: 12px 14px; border-radius: 14px; border: 1px dashed var(--line-2); background: var(--ink); font-size: 14px; color: var(--muted); }
 .picker { display: inline-flex; justify-self: start; padding: 3px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--ink); }
 .picker button { min-height: 36px; padding: 0 14px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 650; cursor: pointer; }
@@ -293,6 +303,49 @@ select.input option { background: var(--panel); color: var(--text); }
 .metric small { font-size: 13px; color: var(--muted); }
 .metric[data-tone="good"] dd { color: var(--moegi-text); }
 .metric[data-tone="warn"] dd { color: var(--gold); }
+.metric-wide { grid-column: 1 / -1; }
+.meter { height: 8px; border-radius: 99px; background: var(--panel-2); overflow: hidden; margin: 4px 0 6px; }
+.meter span { display: block; height: 100%; border-radius: inherit; background: var(--moegi); }
+.metric[data-tone="warn"] .meter span { background: var(--gold); }
+.fact-sure { margin-left: 8px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line-2); color: var(--text); letter-spacing: .02em; text-transform: none; font-weight: 700; }
+
+/* How the call went: one bar for the whole call */
+.timeline { display: grid; gap: 12px; padding: 16px; border-radius: 16px; border: 1px solid var(--line); background: var(--ink); min-width: 0; }
+.timeline .hint { margin: 2px 0 0; }
+.tl-track { display: grid; gap: 6px; }
+.tl-marks { position: relative; height: 22px; margin: 0 2px; }
+.tl-mark { position: absolute; bottom: -28px; width: 20px; height: 50px; margin-left: -10px; padding: 0; border: 0; background: none; cursor: pointer; z-index: 1; }
+.tl-mark::before { content: ""; position: absolute; left: 8.5px; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--c); box-shadow: 0 0 0 2px var(--ink); }
+.tl-mark::after { content: ""; position: absolute; left: 5px; top: -3px; width: 10px; height: 10px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px var(--ink); }
+.tl-mark:hover::before, .tl-mark[data-on]::before { width: 5px; left: 7.5px; }
+.tl-mark:focus-visible { outline: 2px solid var(--text); outline-offset: 0; border-radius: 6px; }
+.tl-bar { display: flex; gap: 3px; height: 22px; }
+.tl-part { flex: 1 1 0; min-width: 5px; padding: 0; border: 0; border-radius: 5px; background: var(--c); opacity: .85; cursor: pointer; transition: opacity .15s, transform .15s; }
+.tl-part:first-child { border-radius: 11px 5px 5px 11px; }
+.tl-part:last-child { border-radius: 5px 11px 11px 5px; }
+.tl-part:only-child { border-radius: 11px; }
+.tl-part:hover, .tl-part[data-on] { opacity: 1; transform: scaleY(1.25); }
+.tl-part:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.tl-ticks { display: flex; justify-content: space-between; font: 500 12px/1 ui-monospace, "SF Mono", Consolas, monospace; color: var(--faint); margin-top: 4px; }
+.tl-now { margin: 0; min-height: 2.6em; font-size: 14.5px; color: var(--text); overflow-wrap: anywhere; }
+.tl-legend { display: flex; flex-wrap: wrap; gap: 8px; }
+.tl-key { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: 600 13.5px/1.2 var(--body); cursor: pointer; }
+.tl-key:hover:not(:disabled) { border-color: var(--c); }
+.tl-key:disabled { opacity: .45; cursor: default; }
+.tl-key b { font-weight: 700; color: var(--muted); }
+.tl-dot { width: 11px; height: 11px; border-radius: 50%; background: var(--c); }
+.tl-line { width: 3px; height: 15px; border-radius: 2px; background: var(--c); }
+[data-grade="clear"] { --c: var(--moegi); }
+[data-grade="approximate"] { --c: var(--gold); }
+[data-grade="unclear"] { --c: var(--aka); }
+[data-grade="talk"] { --c: var(--line-2); }
+[data-kind="answer"] { --c: var(--text); }
+[data-kind="asked_again"] { --c: var(--kaki); }
+[data-kind="read_back"] { --c: var(--sora); }
+[data-kind="language"] { --c: var(--fuji); }
+.bubble[data-flash] { animation: turn-flash 1.8s ease-out; }
+@keyframes turn-flash { 0%, 35% { box-shadow: 0 0 0 3px var(--kaki); } 100% { box-shadow: 0 0 0 3px transparent; } }
+@media (prefers-reduced-motion: reduce) { .tl-part { transition: none; } .bubble[data-flash] { animation-duration: 3s; } }
 .facts { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .fact { display: grid; gap: 4px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); border-left: 4px solid #5a5a66; background: var(--ink); }
 .fact-status { font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
@@ -376,3 +429,4 @@ select.input option { background: var(--panel); color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+.asks li::first-letter, .fact-q::first-letter { text-transform: uppercase; }

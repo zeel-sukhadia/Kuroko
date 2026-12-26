@@ -101,12 +101,12 @@ export function AnswererPicker({ who, value, onChange }: { who: string; value: A
   );
 }
 
-export function Bubble({ side, who, tag, text, lang, sub, speaking, children }: {
+export function Bubble({ side, who, tag, text, lang, sub, speaking, turn, children }: {
   side: "agent" | "them"; who: string; tag?: string; text: string; lang?: string; sub?: string | null;
-  speaking?: boolean; children?: ReactNode;
+  speaking?: boolean; turn?: string; children?: ReactNode;
 }) {
   return (
-    <div className="bubble" data-side={side} data-speaking={speaking || undefined}>
+    <div className="bubble" data-side={side} data-speaking={speaking || undefined} data-turn={turn}>
       <div className="bubble-who">{who}{tag && <span className="bubble-tag">{tag}</span>}</div>
       <div className="bubble-text" lang={lang}>{text}</div>
       {sub && <div className="bubble-sub">{sub}</div>}
