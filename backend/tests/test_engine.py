@@ -246,7 +246,7 @@ def test_edit_replans_and_requires_fresh_approval(db, user, fake):
     assert task.state == "PLANNING" and first.status == "superseded"
     engine.run_planning(db, task, user)
     assert task.state == "AWAITING_APPROVAL" and task.approvals[-1].id != first.id
-    assert any("edited" in r for r in task.approvals[-1].reasons)
+    assert any("changed the plan" in r for r in task.approvals[-1].reasons)
 
 
 def test_approval_bound_to_action(db, user, fake):
@@ -587,13 +587,15 @@ def test_prism_grades_only_what_the_reply_newly_says(db, user, fake, monkeypatch
     assert fare["status"] == "confirmed" and fare["confidence"] == 0.97
 
 
-def test_prism_ignores_a_question_the_reply_did_not_touch(db, user, fake, monkeypatch):
+def test_an_answer_read_into_words_about_something_else_is_dropped(db, user, fake, monkeypatch):
+    """The analysis invents an arrival time from "yes, go ahead"; Prism sees the reply never touched it."""
     prism(monkeypatch, confirmed=0.02, estimate=0.03, uncertain=0.1, refused=0.05, not_addressed=0.8)
     task = started(db, user, fake)
-    reply(db, task, user, "சுமார் 15 நிமிஷம்", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes")]})
+    reply(db, task, user, "ஆமா சொல்லுங்க", {"updates": [upd(ARRIVAL, "confirmed", "8 PM today")]})
     item = task.required_info[0]
-    assert item["status"] == "estimate" and item["confidence"] is None
-    assert not any(e.kind == "answer_downgraded" for e in task.events)
+    assert item["status"] == "unknown" and item["value"] is None
+    assert task.state == "CALLING" and task.turns[-1].intent not in ("verify", "clarify")
+    assert any(e.kind == "answer_dropped" for e in task.events)
 
 
 def test_an_answer_is_marked_once_and_an_invented_confidence_is_dropped(db, user, fake):
@@ -616,3 +618,39 @@ def test_a_reply_about_something_else_is_not_a_vague_answer(db, user, fake, monk
     reply(db, task, user, "ஆமா சொல்லுங்க", {"updates": [upd(ARRIVAL, "uncertain")]})
     assert task.required_info[0]["status"] == "unknown"
     assert task.state == "CALLING" and task.turns[-1].intent != "clarify"
+
+
+def test_a_promise_from_an_answer_they_later_changed_is_dropped(db, user, fake):
+    """"Sometime tomorrow" becomes "tomorrow at 2": the follow-up taken from the vague version must not survive."""
+    task = started(db, user, fake)
+    noon = (now() + timedelta(hours=20)).isoformat()
+    reply(db, task, user, "I'll come sometime tomorrow", {"updates": [upd(ARRIVAL, "uncertain", "tomorrow")],
+                                                       "promise": "will come tomorrow", "promised_at": noon})
+    assert task.follow_up_at is not None
+    reply(db, task, user, "tomorrow at 2 PM", {"updates": [upd(ARRIVAL, "confirmed", "tomorrow 2 PM")]})
+    assert task.follow_up_at is None and any(e.kind == "promise_dropped" for e in task.events)
+    reply(db, task, user, "yes", {"signals": {"readback_confirmed": True}})
+    assert task.state == "COMPLETED"
+
+
+def test_a_promise_restated_with_the_new_time_replaces_the_old_one(db, user, fake):
+    task = started(db, user, fake)
+    noon, two = (now() + timedelta(hours=20)).isoformat(), (now() + timedelta(hours=22)).isoformat()
+    reply(db, task, user, "I'll come sometime tomorrow", {"updates": [upd(ARRIVAL, "uncertain", "tomorrow")],
+                                                       "promise": "will come tomorrow", "promised_at": noon})
+    reply(db, task, user, "tomorrow at 2 PM", {"updates": [upd(ARRIVAL, "confirmed", "tomorrow 2 PM")],
+                                             "promise": "will come tomorrow at 2 PM", "promised_at": two})
+    reply(db, task, user, "yes", {"signals": {"readback_confirmed": True}})
+    assert task.state == "WAITING_FOLLOW_UP" and task.follow_up_reason == "will come tomorrow at 2 PM"
+    assert task.follow_up_at.isoformat()[:16] == two[:16]
+
+
+def test_an_approximate_answer_stays_approximate_after_the_read_back(db, user, fake):
+    task = started(db, user, fake)
+    reply(db, task, user, "about 15 minutes", {"updates": [upd(ARRIVAL, "estimate", "about 15 minutes")]})
+    reply(db, task, user, "yes, correct", {"updates": [upd(ARRIVAL, "confirmed", "about 15 minutes")],
+                                           "signals": {"readback_confirmed": True}})
+    assert task.state == "COMPLETED" and task.required_info[0]["status"] == "estimate"
+    report = engine.call_report(task)
+    assert report["answers"]["estimate"] == 1 and report["read_back"] is True
+    assert [m["kind"] for m in report["timeline"]["marks"]].count("answer") == 1

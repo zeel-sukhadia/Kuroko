@@ -206,8 +206,8 @@ PLAN_SYSTEM = """You plan phone calls for an AI calling assistant. A requester d
 from one person; the assistant will phone that person. Return ONLY a JSON object with keys:
 feasible (bool), infeasible_reason (string|null, in the requester language), goal (one English sentence:
 the intended outcome), goal_for_requester (same, in the requester language), required_information (1-6
-items {"key": snake_case, "description": exactly what must be learned, specific enough to judge whether
-an answer suffices, e.g. "approximate minutes until arrival"}), context_for_call (English: only the facts
+items {"key": snake_case, "description": exactly what must be learned, in at most 10 plain words, specific
+enough to judge whether an answer suffices, e.g. "approximate minutes until arrival"}), context_for_call (English: only the facts
 from the request the recipient needs, e.g. references, locations), missing_inputs (questions in the
 requester language, ONLY for information essential to make the call that is absent; never ask for the
 phone number; usually []), recipient_language (one of %s: the language the person being called most
@@ -382,22 +382,30 @@ def payload_hash(payload: dict) -> str:
 def approval_reasons(task: Task, user: User, kind: str) -> list[str]:
     reasons = []
     if user.approve_every_call:
-        reasons.append("Your settings require approval before every call.")
+        reasons.append("You approve every call (a setting).")
     if task.contact_status == "unconfirmed":
-        reasons.append("This phone number isn't in your saved contacts — confirm it's the right person.")
+        reasons.append("New number, not in your saved contacts. Check it's right.")
     if task.contact_status == "ambiguous":
         reasons.append("More than one saved contact matches.")
     for f in task.risk_flags:
-        reasons.append(f"The task may involve {f.replace('_', ' ')}.")
+        reasons.append(RISK_REASONS.get(f, f"It may involve {f.replace('_', ' ')}."))
     if task.pending_commitment:
-        reasons.append(f"The recipient asked for a commitment: “{task.pending_commitment}”.")
+        reasons.append(f"They asked Kuroko to agree to: “{task.pending_commitment}”.")
     if kind == "follow_up" and not task.follow_up_authorized:
-        reasons.append("This is a follow-up call you haven't pre-authorized.")
+        reasons.append("A follow-up call you haven't approved in advance.")
     if kind == "redial" and not user.allow_auto_redial:
         reasons.append("Automatic redial is off in your settings.")
     if kind == "edited":
-        reasons.append("You edited the plan — review it before calling.")
+        reasons.append("You changed the plan.")
     return reasons
+
+
+RISK_REASONS = {
+    "financial": "It may involve money.",
+    "booking_change": "It may change a booking.",
+    "contractual": "It may involve an agreement.",
+    "sensitive_personal_info": "It may involve personal details.",
+}
 
 
 def request_call(db: DB, task: Task, user: User, kind: str):
@@ -575,7 +583,9 @@ signals: readback_confirmed true/false only if they responded to a read-back, el
 commitment_requested: text if they ask the assistant to agree to pay, book, sign, or share personal data.
 callback_at / promised_at: absolute ISO-8601 with UTC offset (convert relative times using now).
 recipient_language: a code from %s only if they ask to switch or clearly speak another one, else null.
-recipient_question: a question they asked us, else null. promise: something they say will happen later."""
+recipient_question: a question they asked us, else null. promise: one short English sentence for something
+they commit to do AFTER this call (come, deliver, call back, send), using the most specific time they have
+given; state it again whenever they change that time; null when the latest reply commits to nothing."""
 
 
 def detect_language(text: str) -> str | None:
@@ -646,7 +656,8 @@ def score_answers(db: DB, task: Task, call: CallAttempt, a: Analysis, reply: str
     Sarvam 105B reads the reply; Prism independently grades the person's exact words against the question.
     confidence = Prism's probability that this is a usable answer (definite or approximate). Prism can only
     make the reading stricter: a "confirmed" it sees as approximate becomes an estimate, and an answer it
-    sees as vague goes back to "uncertain" so Kuroko asks again. It never upgrades an answer.
+    sees as vague goes back to "uncertain" so Kuroko asks again. It never upgrades an answer. An answer the
+    analysis read into words that are about something else is dropped.
 
     Only what this reply newly says is graded. The analysis often restates answers from earlier replies;
     grading those against words that are about something else would throw good answers away.
@@ -670,17 +681,24 @@ def score_answers(db: DB, task: Task, call: CallAttempt, a: Analysis, reply: str
         answers = sarvam.decide(
             {"assistant_asked": asked, "their_reply": reply},
             {u.key: {"type": "choice", "criteria": ANSWER_GRADES,
-                     "instructions": f"How well does their reply answer this: {descriptions[u.key]}?"} for u in graded})
+                     "instructions": "Judge only their_reply, read as a response to assistant_asked (a plain yes or no "
+                                     "to a yes/no question is a definite answer). How well does it settle this: "
+                                     f"{descriptions[u.key]}?"} for u in graded})
     except ProviderError as e:
         log(db, task, "agent", "scoring_skipped", reason=e.message[:200])
         return  # the score is extra evidence; the call carries on without it
     for u in graded:
         p = (answers.get(u.key) or {}).get("probabilities") or {}
         aside = p.get("not_addressed", 0)
-        if not p or aside >= 0.5:
-            if p and u.status == "uncertain" and u.value is None:
-                a.updates.remove(u)  # not a vague answer, just a reply about something else: ask, don't "ask again"
-            continue  # nothing to grade
+        if not p:
+            continue
+        if aside >= 0.5:
+            # Their words are about something else ("yes, go ahead"). An answer read into them was never
+            # given, and it is not a vague answer either: drop it, so Kuroko simply asks the question.
+            a.updates.remove(u)
+            if u.status != "uncertain":
+                log(db, task, "agent", "answer_dropped", key=u.key, value=u.value, not_addressed=round(aside, 3))
+            continue
         p = {k: v / (1 - aside) for k, v in p.items() if k != "not_addressed"}
         usable, was = p.get("confirmed", 0) + p.get("estimate", 0), u.status
         if u.status != "uncertain" and 1 - usable >= SECOND_OPINION:
@@ -704,6 +722,8 @@ def _apply(db: DB, task: Task, user: User, call: CallAttempt, a: Analysis):
         if u.contradicts_previous and item.get("value"):
             item["conflict"] = item["value"]
             item["status"] = "uncertain"
+        elif before == "estimate" and u.status == "confirmed" and u.value in (None, item.get("value")):
+            pass  # agreeing to a read-back confirms we heard "about 15 minutes" right; it is still approximate
         else:
             item["status"] = u.status
         news = item.get("value") != u.value and u.value is not None
@@ -712,7 +732,8 @@ def _apply(db: DB, task: Task, user: User, call: CallAttempt, a: Analysis):
         item["evidence"] = u.evidence
         if news or u.confidence is not None:  # a restated answer keeps the score it earned when it was given
             item["confidence"] = u.confidence
-        if news or u.confidence is not None or (item["status"] != before and item["status"] in ("confirmed", "estimate")) \
+        if news or u.confidence is not None or (item["status"] != before and item["status"] in ("confirmed", "estimate")
+                                                   and before not in ("confirmed", "estimate")) \
                 or (item["status"] in ("uncertain", "refused") and u.evidence):
             fresh.add(u.key)
     task.required_info = list(items.values())
@@ -724,6 +745,12 @@ def _apply(db: DB, task: Task, user: User, call: CallAttempt, a: Analysis):
     t = _parse_time(a.promised_at)
     if a.promise and t and t > now():
         task.follow_up_at, task.follow_up_reason = t, a.promise
+        task.checkpoint = {**task.checkpoint, "promise_call": call.id}
+    elif changed and task.follow_up_at and task.checkpoint.get("promise_call") == call.id:
+        # They have since changed an answer without repeating the promise: it described their earlier words.
+        log(db, task, "agent", "promise_dropped", reason=task.follow_up_reason)
+        task.follow_up_at = task.follow_up_reason = None
+        task.checkpoint = {k: v for k, v in task.checkpoint.items() if k != "promise_call"}
     s = a.signals
     said = next((t for t in reversed(task.turns) if t.call_id == call.id and t.speaker == "recipient"), None)
     log(db, task, "recipient", "turn_analyzed", updates=[u.key for u in a.updates],

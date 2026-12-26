@@ -375,14 +375,24 @@ function ApprovalPanel({ approval, who, me, meta, busy, answerer, onAnswerer, on
     <section className="card approve stack">
       <p className="kicker">Ready when you are</p>
       <h2 className="h1">Call {name}?</h2>
-      <p className="muted">Kuroko will say it's an AI assistant calling for {me.display_name || "you"}, and ask about:</p>
-      <ul className="asks">{asks.map((q) => <li key={q}>{q}</li>)}</ul>
+      <div className="stack-sm">
+        <p className="muted">Kuroko will ask:</p>
+        <ul className="asks">{asks.map((q) => <li key={q}>{q}</li>)}</ul>
+      </div>
       {p.pending_commitment && <p><b>It will agree to:</b> {p.pending_commitment}</p>}
-      <p className="muted">It starts in {meta.languages[p.recipient_language] ?? "your language"} and switches by itself if {name} answers in another language.</p>
-      {approval.reasons.length > 0 && <p className="hint">Why Kuroko is asking: {approval.reasons.join(" ")}</p>}
+      <ul className="pills">
+        <li>Says it's an AI calling for {me.display_name || "you"}</li>
+        <li>Starts in {meta.languages[p.recipient_language] ?? "your language"}, switches if needed</li>
+      </ul>
+      {approval.reasons.length > 0 && (
+        <details className="why">
+          <summary>Why Kuroko asks first ({approval.reasons.length})</summary>
+          <ul>{approval.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+        </details>
+      )}
 
       <div className="rehearsal">
-        <span>This is a rehearsal call. No real phone rings yet{aiCanAnswer(meta) ? `, so choose who answers as ${name}:` : `, so you answer as ${name}.`}</span>
+        <span>Rehearsal: no real phone rings. {aiCanAnswer(meta) ? `Who answers as ${name}?` : `You answer as ${name}.`}</span>
         {aiCanAnswer(meta) && <AnswererPicker who={name} value={answerer} onChange={onAnswerer} />}
       </div>
 

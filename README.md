@@ -409,7 +409,7 @@ flowchart TD
 
 Approval is required when any of these is true:
 
-- your settings require approval before every call
+- you approve every call (a setting)
 - the number isn't in your saved contacts
 - more than one saved contact matches
 - a risk flag is set (`financial`, `booking_change`, `contractual`, `sensitive_personal_info`)
@@ -451,7 +451,7 @@ backend/                 FastAPI + SQLAlchemy (Python venv in backend/.venv)
   app/sarvam.py          Saaras STT, Bulbul TTS, Mayura translation, languages, voices
   app/check.py           live check of every Sarvam model (python -m app.check)
   app/config.py          settings from .env (server-side only)
-  tests/                 94 tests: engine, Sarvam adapters, 105B routing and schemas, API auth, voices
+  tests/                 97 tests: engine, Sarvam adapters, 105B routing and schemas, API auth, voices
 web/                     Vite + React + TypeScript PWA
   src/api.ts             platform-neutral client + types (reused by React Native later)
   src/web.ts             web-only: recorder, service worker, push
@@ -516,7 +516,7 @@ On a phone, the microphone and Web Push need HTTPS. Use `npm run build && npm ru
 ## Testing
 
 ```powershell
-cd backend; .venv\Scripts\python -m pytest -q     # 94 tests, offline (HTTP and models mocked)
+cd backend; .venv\Scripts\python -m pytest -q     # 97 tests, offline (HTTP and models mocked)
 ```
 
 These cover:
