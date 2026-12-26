@@ -3,7 +3,7 @@ import { Approval, Contact, FACT_LABEL, Grade, MarkKind, Me, Meta, Task, TaskSta
 import CallPanel, { Answerer, AnswererPicker, Bubble, DialPhase, aiCanAnswer, loadAnswerer, ringback, saveAnswerer, useSubtitles, wait } from "./Call";
 import { ErrorNotice, Icon, ListenButton, PhoneInput, StateTag, VoiceButton, fmtTime, initials, mmss, useAction } from "./ui";
 
-const STEPS = ["Plan", "Your OK", "Call", "Report"];
+const STEPS = ["Plan", "Approval", "Call", "Report"];
 const STEP_OF: Record<TaskState, number> = {
   NEW: 0, PLANNING: 0, AWAITING_INPUT: 0, AWAITING_APPROVAL: 1, CALLING: 2, CLARIFYING: 2, VERIFYING: 2, WAITING_RETRY: 2,
   WAITING_FOLLOW_UP: 3, COMPLETED: 3, NEEDS_HUMAN_HELP: -1, FAILED: -1, CANCELLED: -1,
@@ -180,7 +180,7 @@ function Facts({ task }: { task: Task }) {
               {FACT_LABEL[f.status] ?? f.status}
               {f.confidence != null && <span className="fact-sure" title="How sure Sarvam Prism is that their words answer this question">{pct(f.confidence)} sure</span>}
             </span>
-            <span className="fact-q">{f.description}</span>
+            <span className="fact-q" lang={f.question ? task.requester_language.slice(0, 2) : undefined}>{f.question || f.description}</span>
             {f.value && <b className="fact-a">{pretty(f.value)}</b>}
             {f.evidence && <span className="fact-quote">They said: “{f.evidence}”</span>}
           </li>
@@ -315,7 +315,7 @@ function CallReport({ task, meta, autoPlay }: { task: Task; meta: Meta; autoPlay
   const ended = CALL_ENDED[r.last_status] ?? r.last_status;
   const tiles: { label: string; value: string; note: string; tone?: "good" | "warn" }[] = [
     { label: "Questions answered", value: `${a.confirmed + a.estimate} of ${a.total}`,
-      note: [a.confirmed && `${a.confirmed} exact`, a.estimate && `${a.estimate} approximate`, a.open && `${a.open} still open`]
+      note: [a.confirmed && `${a.confirmed} exact`, a.estimate && `${a.estimate} approximate`, a.open && `${a.open} still open`, a.skipped && `${a.skipped} not needed`]
         .filter(Boolean).join(" · ") || "No answers yet",
       tone: a.open ? "warn" : "good" },
     { label: "Time on the call", value: mmss(r.seconds * 1000), note: fmtTime(r.started_at) },
@@ -370,7 +370,7 @@ function ApprovalPanel({ approval, who, me, meta, busy, answerer, onAnswerer, on
   const [phone, setPhone] = useState("");
   const p = approval.payload;
   const name = p.contact_name || p.phone || who;
-  const asks = (p.ask_for as string[] | undefined) ?? [];
+  const asks = (p.questions as string[] | undefined) ?? (p.ask_for as string[] | undefined) ?? [];
   return (
     <section className="card approve stack">
       <p className="kicker">Ready when you are</p>

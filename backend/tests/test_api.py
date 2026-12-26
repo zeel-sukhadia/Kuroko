@@ -88,3 +88,19 @@ def test_signed_up_user_is_not_a_guest(client):
 def test_wrong_password(client):
     _signup(client, "d@x.com")
     assert client.post("/api/auth/login", json={"email": "d@x.com", "password": "wrongpass1"}).status_code == 401
+
+
+def test_kuroko_says_hello_in_its_own_fixed_words_and_only_once_per_language(client, monkeypatch):
+    """The mascot's greeting: signed-in users only, one fixed line per language, synthesized once and reused."""
+    from app import main
+    assert client.get("/api/kuroko/hello/hi-IN").status_code == 401
+    spoken = []
+    monkeypatch.setattr(sarvam, "synthesize", lambda text, language, voice=None: spoken.append((text, language)) or b"mp3")
+    monkeypatch.setattr(main, "_hello_audio", {})
+    _signup(client, "buddy@example.com")
+    for _ in range(2):
+        r = client.get("/api/kuroko/hello/hi-IN")
+        assert r.status_code == 200 and r.content == b"mp3" and r.headers["content-type"] == "audio/mpeg"
+    assert spoken == [("नमस्ते!", "hi-IN")]
+    assert set(main.KUROKO_HELLO) == set(sarvam.LANGUAGES)
+    assert client.get("/api/kuroko/hello/fr-FR").status_code == 404

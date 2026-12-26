@@ -156,7 +156,7 @@ class MockLLM:
         if p.get("verifying"):
             signals["readback_confirmed"] = not (low.startswith("no") or "wrong" in low or "incorrect" in low)
             return {"signals": signals}
-        open_items = [i for i in p["required_items"] if i.get("status") not in ("confirmed", "estimate", "refused", "unanswered")]
+        open_items = [i for i in p["required_items"] if i.get("status") not in ("confirmed", "estimate", "refused", "unanswered", "skipped")]
         if not open_items or "convenient time" in asked or any(signals.values()):
             return {"signals": signals}  # replying to the opener (or stopping), not answering a fact
         if any(w in low for w in self.REFUSE):

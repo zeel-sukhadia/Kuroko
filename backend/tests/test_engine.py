@@ -460,7 +460,7 @@ def test_call_report_counts_what_happened(db, user, fake):
     assert task.state == "COMPLETED"
     r = engine.call_report(task)
     assert (r["calls"], r["connected"], r["last_status"]) == (1, 1, "completed")
-    assert r["answers"] == {"total": 1, "confirmed": 0, "estimate": 1, "open": 0}
+    assert r["answers"] == {"total": 1, "confirmed": 0, "estimate": 1, "open": 0, "skipped": 0}
     assert r["asked_again"] == 1 and r["read_back"] is True
     assert r["lines"] == {"kuroko": 4, "them": 3}  # opening, follow-up, read-back, goodbye
     assert r["language"] == {"start": "ta-IN", "end": "ta-IN"} and r["seconds"] >= 0
@@ -654,3 +654,77 @@ def test_an_approximate_answer_stays_approximate_after_the_read_back(db, user, f
     report = engine.call_report(task)
     assert report["answers"]["estimate"] == 1 and report["read_back"] is True
     assert [m["kind"] for m in report["timeline"]["marks"]].count("answer") == 1
+
+
+THREE_QUESTIONS = [
+    {"key": "slot_free", "description": "whether any appointment slot is free tomorrow", "question": "કાલે કોઈ સ્લોટ ખાલી છે?"},
+    {"key": "free_times", "description": "which times are free tomorrow", "question": "Which times are free?"},
+    {"key": "which_clinic", "description": "which clinic the requester means"},
+]
+
+
+def test_planned_questions_keep_useful_follow_ups_and_drop_weak_ones(db, user, fake, monkeypatch):
+    """The plan lists what was asked plus follow-ups. Prism drops one that adds nothing; the first always stays."""
+    fake.plan.update(required_information=THREE_QUESTIONS)
+    asked = {}
+
+    def decide(state, questions):
+        asked.update(questions)
+        return {"free_times": {"probabilities": {"useful": 0.9, "repeat": 0.05}},
+                "which_clinic": {"probabilities": {"useful": 0.4, "misdirected": 0.5}}}
+    monkeypatch.setattr(engine.sarvam, "decide", decide)
+    monkeypatch.setattr(engine.sarvam, "translate", lambda text, target: f"[{target}] {text}")
+    task = make_task(db, user)
+    plan(db, task, user)
+    assert [i["key"] for i in task.required_info] == ["slot_free", "free_times"]
+    assert "slot_free" not in asked  # what the requester asked is never up for removal
+    assert any(e.kind == "questions_dropped" and e.detail["keys"] == ["which_clinic"] for e in task.events)
+    # Shown in the requester's language: one already is, the English one goes through Mayura.
+    shown = engine.call_payload(task)["questions"]
+    assert shown == ["કાલે કોઈ સ્લોટ ખાલી છે?", f"[{user.language}] Which times are free?"]
+
+
+def test_planned_questions_stand_when_prism_is_unavailable(db, user, fake, monkeypatch):
+    fake.plan.update(required_information=THREE_QUESTIONS)
+
+    def down(*a, **k):
+        raise engine.ProviderError("prism", "unavailable")
+    monkeypatch.setattr(engine.sarvam, "decide", down)
+    monkeypatch.setattr(engine.sarvam, "translate", down)
+    task = make_task(db, user)
+    plan(db, task, user)
+    assert [i["key"] for i in task.required_info] == ["slot_free", "free_times", "which_clinic"]
+    # No translation either: the plain description is shown instead of a question in the wrong language.
+    assert engine.call_payload(task)["questions"][1:] == ["which times are free tomorrow", "which clinic the requester means"]
+
+
+def _two_question_task(db, user, fake):
+    fake.plan.update(required_information=THREE_QUESTIONS[:2])
+    task = make_task(db, user)
+    plan(db, task, user)
+    return task
+
+
+def test_a_question_ruled_out_by_another_answer_is_skipped_not_refused(db, user, fake, monkeypatch):
+    """Nothing is free, so "which times are free" is not asked. Prism agrees their words ruled it out."""
+    monkeypatch.setattr(engine.sarvam, "decide", lambda state, q: {
+        k: {"noul": 0.95, "choice": "confirmed", "probabilities": {"confirmed": 0.95}} for k in q})
+    task = _two_question_task(db, user, fake)
+    reply(db, task, user, "No, tomorrow is fully booked.", {"updates": [
+        {"key": "slot_free", "status": "confirmed", "value": "no", "evidence": "fully booked"},
+        {"key": "free_times", "status": "refused", "evidence": "fully booked"}]})
+    info = {i["key"]: i for i in task.required_info}
+    assert info["free_times"]["status"] == "skipped" and info["free_times"]["value"] is None
+    assert task.state == "VERIFYING"  # straight to the read-back: nothing is left to ask
+
+
+def test_a_skip_prism_does_not_agree_with_is_dropped_and_the_question_is_asked(db, user, fake, monkeypatch):
+    monkeypatch.setattr(engine.sarvam, "decide", lambda state, q: {
+        k: {"noul": 0.1, "choice": "confirmed", "probabilities": {"confirmed": 0.95}} for k in q})
+    task = _two_question_task(db, user, fake)
+    reply(db, task, user, "Yes, a few slots are free.", {"updates": [
+        {"key": "slot_free", "status": "confirmed", "value": "yes", "evidence": "yes, a few"},
+        {"key": "free_times", "status": "skipped", "evidence": "yes, a few"}]})
+    info = {i["key"]: i for i in task.required_info}
+    assert info["free_times"]["status"] == "unknown"
+    assert task.state == "CALLING" and "Ask for: which times are free tomorrow" in last_move(fake)

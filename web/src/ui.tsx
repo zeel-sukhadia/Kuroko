@@ -31,6 +31,7 @@ const ICONS = {
   stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />,
   bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></>,
   sliders: <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />,
+  buddy: <><path d="M5 21v-8a7 7 0 0 1 14 0v8" /><rect x="8.5" y="10.5" width="7" height="5.5" rx="1.5" /><path d="M10.8 12.7v1M13.2 12.7v1" /></>,
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
   back: <path d="M15 18l-6-6 6-6" />,
   check: <path d="M20 6L9 17l-5-5" />,

@@ -95,7 +95,7 @@ function About({ meta }: { meta: Meta }) {
   return (
     <section className="card stack">
       <h2 className="h3">About Kuroko</h2>
-      <p className="muted small">In Japanese theatre, a kuroko is the stagehand in black who makes the show work unnoticed. Kuroko does that for your phone calls, and always says it's an AI assistant.</p>
+      <p className="muted small">Kuroko (<span lang="ja">黒子 / 黒衣</span>) is a Japanese word that means a stage helper dressed all in black—someone who works behind the scenes and is treated as invisible.</p>
       <ul className="kv">
         <li><span>Listening · Saaras</span><span>{on}</span></li>
         <li><span>Speaking · Bulbul</span><span>{on}</span></li>
