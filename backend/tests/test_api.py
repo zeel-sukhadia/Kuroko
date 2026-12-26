@@ -54,11 +54,35 @@ def test_stt_without_key_returns_503(client):
     assert r.status_code == 503 and "SARVAM_API_KEY" in r.json()["detail"]
 
 
-def test_subtitles_keep_their_order(client, monkeypatch):
+def test_subtitles_keep_their_order_and_use_the_requested_language(client, monkeypatch):
     _signup(client, "e@x.com")
-    monkeypatch.setattr(sarvam, "to_english", lambda t: f"en:{t}")
-    r = client.post("/api/demo/translate", json={"texts": ["ek", "do", "teen", "char", "paanch"]})
-    assert r.json() == {"english": ["en:ek", "en:do", "en:teen", "en:char", "en:paanch"]}
+    monkeypatch.setattr(sarvam, "translate", lambda t, target: f"{target}:{t}")
+    r = client.post("/api/subtitles", json={"texts": ["ek", "do", "teen", "char", "paanch"], "target": "gu-IN"})
+    assert r.json() == {"subtitles": ["gu-IN:ek", "gu-IN:do", "gu-IN:teen", "gu-IN:char", "gu-IN:paanch"]}
+    assert client.post("/api/subtitles", json={"texts": ["ek"]}).json() == {"subtitles": ["en-IN:ek"]}
+    assert client.post("/api/subtitles", json={"texts": ["ek"], "target": "xx-XX"}).status_code == 422
+
+
+def test_guest_can_try_without_signing_up(client, fake):
+    from app.main import app
+    r = client.post("/api/auth/guest")
+    assert r.status_code == 200 and r.json()["guest"] is True and r.json()["token"]
+    assert client.get("/api/me").json()["guest"] is True
+    client.patch("/api/me", json={"language": "hi-IN", "display_name": "Asha"})
+    r = client.post("/api/tasks", json={"request": "Ask the plumber when he can come", "contact_phone": "9876543210"})
+    assert r.status_code == 200, r.text
+    other = TestClient(app)
+    assert other.post("/api/auth/guest").json()["id"] != client.get("/api/me").json()["id"]
+    assert other.get(f"/api/tasks/{r.json()['id']}").status_code == 404  # guests are separate accounts
+    # a guest address can't be used to sign in or sign up
+    email = client.get("/api/me").json()["email"]
+    assert other.post("/api/auth/login", json={"email": email, "password": "password123"}).status_code == 422
+    assert other.post("/api/auth/register", json={"email": email, "password": "password123"}).status_code == 422
+
+
+def test_signed_up_user_is_not_a_guest(client):
+    _signup(client, "f@x.com")
+    assert client.get("/api/me").json()["guest"] is False
 
 
 def test_wrong_password(client):

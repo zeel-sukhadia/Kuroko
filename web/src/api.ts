@@ -10,7 +10,7 @@ export interface Me {
   id: string; email: string; display_name: string; language: string | null;
   approve_every_call: boolean; allow_auto_redial: boolean; timezone: string;
   quiet_start_hour: number | null; quiet_end_hour: number | null;
-  token?: string;
+  guest?: boolean; token?: string;
 }
 export interface Meta {
   languages: Record<string, string>; telephony_mode: string; vapid_public_key: string | null;
@@ -89,6 +89,12 @@ export const api = {
     if (me.token && typeof localStorage !== "undefined") localStorage.setItem(TOKEN_KEY, me.token);
     return me;
   },
+  /** A throwaway account, so anyone can try the app without signing up. */
+  guest: async () => {
+    const me = await req<Me>("POST", "/auth/guest");
+    if (me.token && typeof localStorage !== "undefined") localStorage.setItem(TOKEN_KEY, me.token);
+    return me;
+  },
   logout: async () => {
     if (typeof localStorage !== "undefined") localStorage.removeItem(TOKEN_KEY);
     return req("POST", "/auth/logout");
@@ -127,9 +133,11 @@ export const api = {
   turnAudioUrl: (id: string, turnId: string) => `/api/tasks/${id}/turns/${turnId}/audio`,
   summaryAudioUrl: (id: string) => `/api/tasks/${id}/summary/audio`,
 
-  demoContactReply: (id: string) =>
-    req<{ text: string; english: string; audio_mp3_b64: string | null }>("POST", `/tasks/${id}/demo/contact-reply`),
-  demoTranslate: (texts: string[]) => req<{ english: string[] }>("POST", "/demo/translate", { texts }),
+  /** Rehearsal only: Sarvam 105B plays the person being called and returns their next line. */
+  standInReply: (id: string) =>
+    req<{ text: string; english: string; audio_mp3_b64: string | null }>("POST", `/tasks/${id}/stand-in/reply`),
+  /** Lines translated into `target` (Mayura), shown under the original as subtitles. */
+  subtitles: (texts: string[], target: string) => req<{ subtitles: string[] }>("POST", "/subtitles", { texts, target }),
 
   notifications: () => req<Notice[]>("GET", "/notifications"),
   markRead: () => req("POST", "/notifications/read"),
@@ -138,10 +146,10 @@ export const api = {
 
 // Human-readable state labels — text, not color, carries meaning.
 export const STATE_LABEL: Record<TaskState, string> = {
-  NEW: "New", PLANNING: "Planning", AWAITING_INPUT: "Needs details", AWAITING_APPROVAL: "Needs approval",
-  CALLING: "On call", CLARIFYING: "Clarifying", VERIFYING: "Verifying", WAITING_RETRY: "Call dropped",
-  WAITING_FOLLOW_UP: "Follow-up set", COMPLETED: "Done", NEEDS_HUMAN_HELP: "Needs you",
-  FAILED: "Failed", CANCELLED: "Cancelled",
+  NEW: "Preparing", PLANNING: "Preparing", AWAITING_INPUT: "Needs a detail", AWAITING_APPROVAL: "Ready to call",
+  CALLING: "On the call", CLARIFYING: "On the call", VERIFYING: "Double-checking", WAITING_RETRY: "Didn't connect",
+  WAITING_FOLLOW_UP: "Call back later", COMPLETED: "Done", NEEDS_HUMAN_HELP: "Needs you",
+  FAILED: "Couldn't finish", CANCELLED: "Cancelled",
 };
 export const LIVE_STATES: TaskState[] = ["PLANNING", "CALLING", "CLARIFYING", "VERIFYING"];
 export const FACT_LABEL: Record<string, string> = {

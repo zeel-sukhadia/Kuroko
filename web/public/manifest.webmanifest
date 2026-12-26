@@ -1,11 +1,11 @@
 {
-  "name": "Kuroko — Multilingual Calling Agent",
+  "name": "Kuroko: calls made for you",
   "short_name": "Kuroko",
   "description": "Tell it what you need in your language. It calls, asks the right questions, and reports back.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#fffdf5",
-  "theme_color": "#6434df",
+  "background_color": "#101013",
+  "theme_color": "#101013",
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },

@@ -92,6 +92,14 @@ def test_mayura_leaves_english_alone_but_reports_real_failures(api):
         sarvam.to_english("Already English")
 
 
+def test_mayura_subtitles_in_the_requesters_language(api):
+    api.replies = [Resp(200, {"translated_text": "બસ નજીક છે", "source_language_code": "ta-IN"})]
+    assert sarvam.translate("பஸ் பக்கத்துல இருக்கு", "gu-IN") == "બસ નજીક છે"
+    assert api.calls[0]["json"]["target_language_code"] == "gu-IN"
+    api.replies = [Resp(400, {"error": {"message": "same language", "code": "invalid_request_error"}})]
+    assert sarvam.translate("બસ નજીક છે", "gu-IN") == "બસ નજીક છે"  # already Gujarati: shown as it is
+
+
 @pytest.mark.parametrize("status,match,attempts", [
     (403, "key was rejected", 1), (402, "no Sarvam credits", 1), (422, "HTTP 422: bad text", 1),
     (429, "rate limited", 3), (503, "HTTP 503", 3)])

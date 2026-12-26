@@ -472,7 +472,7 @@ def place_call(db: DB, task: Task, user: User, kind: str, approval_id: str | Non
                        created_at=now(), mode=config.TELEPHONY_MODE, approval_id=approval_id)
     task.calls.append(call)
     task.next_action = "Call in progress"
-    transition(db, task, "CALLING", "agent", "SIMULATED call — no real phone call is placed.")
+    transition(db, task, "CALLING", "agent", "Rehearsal call: no real phone rings.")
     log(db, task, "agent", "call_started", call_id=call.id, mode=call.mode, approval_id=approval_id)
     task.checkpoint = {**task.checkpoint, "call_id": call.id, "last_asked": None, "verify_rounds": 0}
     move = {"type": "resume" if resuming else "open"}
@@ -718,8 +718,8 @@ def _schedule_follow_up(db, task):
 
 SUMMARY_SYSTEM = """Summarize a phone task's outcome for the requester in %s. 2-5 short sentences.
 Clearly separate confirmed facts, estimates (say they are approximate) and anything unanswered.
-Never claim more than the facts show. Mention a follow-up time if given. This was a SIMULATED call —
-say so in one short clause. Return ONLY JSON: {"summary": "..."}"""
+Never claim more than the facts show. Mention a follow-up time if given. This was a rehearsal call
+(no real phone line is connected yet): say so in one short clause. Return ONLY JSON: {"summary": "..."}"""
 
 
 def _summarize(db: DB, task: Task, user: User):
@@ -735,7 +735,7 @@ def _summarize(db: DB, task: Task, user: User):
 
 def fallback_summary(task: Task) -> str:
     """Deterministic English summary used when the model is unavailable."""
-    parts = ["[Simulated call] "]
+    parts = ["[Rehearsal call] "]
     for i in task.required_info:
         label = {"confirmed": "Confirmed", "estimate": "Estimate", "refused": "Refused",
                  "unanswered": "Not answered", "uncertain": "Unclear"}.get(i["status"], "Not asked yet")

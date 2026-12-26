@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { ApiError, Me, Meta, Notice, api } from "./api";
-import Demo from "./Demo";
 import Home from "./Home";
 import Settings from "./Settings";
 import TaskView from "./TaskView";
-import { ErrorNotice, LanguageGrid, fmtTime, useAction } from "./ui";
+import { ErrorNotice, Icon, LanguageGrid, Logo, fmtTime, useAction } from "./ui";
 
 function useHashRoute() {
   const [hash, setHash] = useState(location.hash.slice(1) || "/");
@@ -38,136 +38,166 @@ export default function App() {
     return () => clearInterval(t);
   }, [me, pollUnread]);
 
-  if (bootError) return <Frame><div className="notice notice-error" role="alert">{bootError} <button className="btn" onClick={() => location.reload()}>Retry</button></div></Frame>;
-  if (!meta || me === undefined) return <Frame><p className="loading">Loading</p></Frame>;
-  if (me === null) return <Frame><Auth onDone={setMe} /></Frame>;
-  if (!me.language) return <Frame><Onboarding me={me} meta={meta} onDone={setMe} /></Frame>;
-
-  if (route === "/demo") return <Demo me={me} meta={meta} />; // full-screen, no app chrome, for recording
+  if (bootError) {
+    return (
+      <Shell>
+        <div className="notice notice-error" role="alert">{bootError}
+          <button className="btn btn-sm" onClick={() => location.reload()}>Try again</button></div>
+      </Shell>
+    );
+  }
+  if (!meta || me === undefined) return <Shell><p className="loading">Loading</p></Shell>;
+  if (me === null) return <Shell><Welcome onDone={setMe} /></Shell>;
+  if (!me.language) return <Shell><Onboarding me={me} meta={meta} onDone={(m) => { setMe(m); window.scrollTo(0, 0); }} /></Shell>;
 
   let page;
-  if (route.startsWith("/task/")) page = <TaskView id={route.slice(6)} me={me} meta={meta} />;
-  else if (route === "/inbox") page = <Inbox onRead={() => setUnread(0)} />;
+  if (route.startsWith("/task/")) page = <TaskView key={route} id={route.slice(6)} me={me} meta={meta} />;
+  else if (route === "/updates" || route === "/inbox") page = <Updates onRead={() => setUnread(0)} />;
   else if (route === "/settings") page = <Settings me={me} meta={meta} onChange={setMe} />;
   else page = <Home me={me} meta={meta} />;
 
   return (
-    <Frame nav={<Nav route={route} unread={unread} />} meta={meta}>
+    <Shell nav={<Nav route={route} unread={unread} />}
+      note={meta.llm_mode === "mock" ? "Offline practice mode: replies are canned, not from Sarvam 105B." : undefined}>
       {page}
-    </Frame>
+    </Shell>
   );
 }
 
-function Frame({ children, nav, meta }: { children: React.ReactNode; nav?: React.ReactNode; meta?: Meta }) {
+function Shell({ children, nav, note }: { children: ReactNode; nav?: ReactNode; note?: string }) {
   return (
-    <div className="shell">
+    <div className="app">
+      <div className="curtain" aria-hidden />
       <header className="top">
-        <a className="brand" href="#/" aria-label="Kuroko home">
-          <span className="brand-mark" aria-hidden><i className="c" /><i className="t" /><i className="s" /></span>
-          Kuroko
-        </a>
+        <a className="brand" href="#/" aria-label="Kuroko home"><Logo size={34} /><span>Kuroko</span></a>
         {nav}
       </header>
-      {meta?.telephony_mode === "simulated" && (
-        <div className="sim-banner" role="note">
-          ▲ Simulation mode: calls are simulated. No real phone call is placed; you play the person being called.
-          {meta.llm_mode === "mock" && " Mock mode is on too: agent replies are canned, not from Sarvam 105B."}
-        </div>
-      )}
-      <main>{children}</main>
-      <footer className="foot">
-        <p>The agent always says it's an AI assistant, explains why it's calling, and stops if asked.</p>
-        <p>Your task data is kept for a limited time, and you can delete it whenever you want.</p>
-        <p>Built with Sarvam AI: Saaras, Sarvam 105B, Bulbul and Mayura.</p>
-      </footer>
+      {note && <p className="devnote" role="note">{note}</p>}
+      <main className="page">{children}</main>
     </div>
   );
 }
 
 function Nav({ route, unread }: { route: string; unread: number }) {
-  const cur = (r: string) => (route === r || (r === "/" && route.startsWith("/task/")) ? "page" : undefined);
+  const cur = (on: boolean) => (on ? "page" : undefined);
   return (
     <nav className="nav" aria-label="Main">
-      <a href="#/" aria-current={cur("/")}>Tasks</a>
-      <a href="#/inbox" aria-current={cur("/inbox")}>
-        Inbox {unread > 0 && <span className="count" aria-label={`${unread} unread`}>{unread}</span>}
+      <a href="#/" aria-current={cur(route === "/" || route.startsWith("/task/"))}><Icon name="phone" /><span>Calls</span></a>
+      <a href="#/updates" aria-current={cur(route === "/updates" || route === "/inbox")}>
+        <Icon name="bell" /><span>Updates</span>
+        {unread > 0 && <b className="count" aria-label={`${unread} unread`}>{unread}</b>}
       </a>
-      <a href="#/settings" aria-current={cur("/settings")}>Settings</a>
-      <a href="#/demo">Demo</a>
+      <a href="#/settings" aria-current={cur(route === "/settings")}><Icon name="sliders" /><span>Settings</span></a>
     </nav>
   );
 }
 
-function Auth({ onDone }: { onDone: (m: Me) => void }) {
-  const [mode, setMode] = useState<"login" | "register">("register");
+function Welcome({ onDone }: { onDone: (m: Me) => void }) {
+  const [auth, setAuth] = useState<null | "login" | "register">(null);
+  const guest = useAction();
+  return (
+    <>
+      <section className="hero">
+        <Logo size={96} />
+        <p className="kicker">Your calls, made for you</p>
+        <h1 className="display">You speak your language.<br />Kuroko speaks theirs.</h1>
+        <p className="lede">Tell Kuroko who to call and what you need. It makes the call in their language, asks again when an answer is vague, and reports back to you in yours.</p>
+        <div className="row center">
+          <button className="btn btn-primary btn-lg" disabled={guest.busy}
+            onClick={() => void guest.run(async () => onDone(await api.guest()))}>
+            {guest.busy ? "Opening…" : "Try it now"} <Icon name="arrow" />
+          </button>
+          <button className="btn btn-lg" onClick={() => setAuth(auth ? null : "login")} aria-expanded={!!auth}>Sign in</button>
+        </div>
+        <p className="hint">No sign-up needed to try it.</p>
+        <ErrorNotice error={guest.error} />
+      </section>
+
+      {auth && <AuthCard mode={auth} setMode={setAuth} onDone={onDone} />}
+
+      <section className="how" aria-label="How it works">
+        <article className="card how-step"><b>1</b><h2 className="h3">Tell Kuroko</h2>
+          <p className="muted">Say or type what you need, in your own language.</p></article>
+        <article className="card how-step"><b>2</b><h2 className="h3">Kuroko makes the call</h2>
+          <p className="muted">It speaks their language, and asks again if the answer is vague.</p></article>
+        <article className="card how-step"><b>3</b><h2 className="h3">You get the answer</h2>
+          <p className="muted">A short report in your language: what's confirmed, and what isn't.</p></article>
+      </section>
+
+      <section className="card story">
+        <p className="kicker">Why “Kuroko”?</p>
+        <p>In Japanese theatre, a <i lang="ja-Latn">kuroko</i> (<span lang="ja">黒子</span>) is the stagehand dressed in black who makes the show work without being noticed. You stay on stage. Kuroko handles the call.</p>
+      </section>
+
+      <ul className="trust">
+        <li><Icon name="check" size={16} /> Always says it's an AI assistant</li>
+        <li><Icon name="check" size={16} /> Asks you before it calls</li>
+        <li><Icon name="check" size={16} /> Stops if the other person asks</li>
+      </ul>
+      <p className="credit">Built with Sarvam AI: Saaras, Sarvam 105B, Bulbul and Mayura.</p>
+    </>
+  );
+}
+
+function AuthCard({ mode, setMode, onDone }: {
+  mode: "login" | "register"; setMode: (m: "login" | "register") => void; onDone: (m: Me) => void;
+}) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const { busy, error, run } = useAction();
+  const ref = useRef<HTMLFormElement>(null);
+  useEffect(() => { ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, []);
+  const register = mode === "register";
   return (
-    <section className="split">
-      <div className="plane">
-        <p className="eyebrow">Multilingual calling agent</p>
-        <h1 className="display">You speak your language. Kuroko speaks theirs🗣️</h1>
-        <p className="lede">Tell it what you need. The agent calls the person in their own language, asks follow-up questions when an answer is vague, and tells you what it learned. It asks before any call you haven't approved.</p>
+    <form ref={ref} className="card narrow stack" onSubmit={(e) => {
+      e.preventDefault();
+      void run(async () => onDone(register ? await api.register(email, password, name) : await api.login(email, password)));
+    }}>
+      <h2 className="h2">{register ? "Create your account" : "Sign in"}</h2>
+      {register && (
+        <label className="field"><span>Your name</span>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required maxLength={100} />
+          <small className="hint">Kuroko says it's calling on your behalf.</small></label>
+      )}
+      <label className="field"><span>Email</span>
+        <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required /></label>
+      <label className="field"><span>Password{register && " (8 or more characters)"}</span>
+        <input className="input" type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)}
+          autoComplete={register ? "new-password" : "current-password"} required /></label>
+      <ErrorNotice error={error} />
+      <div className="row">
+        <button className="btn btn-primary" disabled={busy}>{register ? "Create account" : "Sign in"}</button>
+        <button type="button" className="btn btn-quiet" onClick={() => setMode(register ? "login" : "register")}>
+          {register ? "I already have an account" : "New here? Create an account"}
+        </button>
       </div>
-      <form className="plane plane-red stack" onSubmit={(e) => {
-        e.preventDefault();
-        void run(async () => onDone(mode === "register" ? await api.register(email, password, name) : await api.login(email, password)));
-      }}>
-        <h2 className="h3">{mode === "register" ? "Create your account" : "Sign in"}</h2>
-        {mode === "register" && (
-          <label className="field"><span>Your name (the agent says it's calling for you)</span>
-            <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required maxLength={100} /></label>
-        )}
-        <label className="field"><span>Email</span>
-          <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required /></label>
-        <label className="field"><span>Password (8+ characters)</span>
-          <input className="input" type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)}
-            autoComplete={mode === "register" ? "new-password" : "current-password"} required /></label>
-        {error && <p role="alert" style={{ fontWeight: 650 }}>■ {error}</p>}
-        <div className="row">
-          <button className="btn" disabled={busy}>{mode === "register" ? "Create account" : "Sign in"} <span className="arrow" aria-hidden>→</span></button>
-          <button type="button" className="btn btn-ghost" onClick={() => setMode(mode === "login" ? "register" : "login")}>
-            {mode === "login" ? "New here? Create an account" : "I have an account"}
-          </button>
-        </div>
-      </form>
-    </section>
+    </form>
   );
 }
 
 function Onboarding({ me, meta, onDone }: { me: Me; meta: Meta; onDone: (m: Me) => void }) {
   const [lang, setLang] = useState<string | null>(null);
-  const [approve, setApprove] = useState(true);
+  const [name, setName] = useState(me.display_name);
   const { busy, error, run } = useAction();
   return (
-    <>
-      <section className="split">
-        <div className="plane stack">
-          <p className="eyebrow">Step 1 of 2</p>
-          <h1 className="h2">Which language should I use with you?</h1>
-          <p className="lede">I'll understand you and report results in this language. You can change it any time.</p>
-          <LanguageGrid languages={meta.languages} value={lang} onChange={setLang} />
-        </div>
-        <div className="plane plane-yellow stack">
-          <p className="eyebrow">Step 2 of 2</p>
-          <h2 className="h3">Calling permission</h2>
-          <label className="check"><input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} />
-            <span>Ask me before every call <span className="small">(recommended). I'll still always ask for new numbers, payments, bookings or personal data.</span></span></label>
-          <button className="btn btn-blue" disabled={!lang || busy} onClick={() => void run(async () => onDone(await api.updateMe({
-            language: lang, approve_every_call: approve, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          })))}>Continue <span className="arrow" aria-hidden>→</span></button>
-          {!lang && <p className="small">Choose a language to continue.</p>}
-          <p className="small">Signed in as {me.email}</p>
-        </div>
-      </section>
+    <section className="card narrow stack">
+      <p className="kicker">Before your first call</p>
+      <h1 className="h1">Which language do you speak?</h1>
+      <p className="muted">Kuroko listens to you and reports back in this language. You can change it later.</p>
+      <LanguageGrid languages={meta.languages} value={lang} onChange={setLang} />
+      <label className="field"><span>Your name</span>
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} autoComplete="name" placeholder="e.g. Asha" />
+        <small className="hint">Kuroko tells the other person it's calling on your behalf.</small></label>
       <ErrorNotice error={error} />
-    </>
+      <button className="btn btn-primary btn-lg" disabled={!lang || busy} onClick={() => void run(async () => onDone(await api.updateMe({
+        language: lang, display_name: name.trim(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      })))}>Continue <Icon name="arrow" /></button>
+    </section>
   );
 }
 
-function Inbox({ onRead }: { onRead: () => void }) {
+function Updates({ onRead }: { onRead: () => void }) {
   const [items, setItems] = useState<Notice[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -175,19 +205,19 @@ function Inbox({ onRead }: { onRead: () => void }) {
   }, [onRead]);
   return (
     <>
-      <section className="split">
-        <div className="plane"><p className="eyebrow">Inbox</p><h1 className="h2">What happened, and what needs you.</h1></div>
-        <div className="plane plane-yellow"><p className="small">Calls, answers, approvals and follow-up reminders show up here. Turn on push notifications in Settings to get them on your phone too.</p></div>
+      <section className="lead">
+        <h1 className="h1">Updates</h1>
+        <p className="muted">Finished calls, answers, and anything that needs your OK.</p>
       </section>
       <ErrorNotice error={error} />
       {items === null && !error && <p className="loading">Loading</p>}
-      {items?.length === 0 && <p className="plane">Nothing yet.</p>}
-      <div className="ledger">
+      {items?.length === 0 && <p className="empty">Nothing yet. Updates appear here once Kuroko makes a call.</p>}
+      <div className="calls">
         {items?.map((n) => (
-          <a key={n.id} className="ledger-row" href={n.task_id ? `#/task/${n.task_id}` : "#/inbox"}>
-            <span className="who">{!n.read && <span aria-label="unread">● </span>}{n.title}</span>
-            <span className="detail clamp">{n.body}</span>
-            <span className="small">{fmtTime(n.created_at)}</span>
+          <a key={n.id} className="update-row" data-unread={!n.read} href={n.task_id ? `#/task/${n.task_id}` : "#/updates"}>
+            <b>{n.title}</b>
+            <span className="muted clamp">{n.body}</span>
+            <small>{fmtTime(n.created_at)}</small>
           </a>
         ))}
       </div>

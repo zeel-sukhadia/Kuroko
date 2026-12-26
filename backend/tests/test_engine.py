@@ -391,7 +391,7 @@ def test_fallback_summary_labels_estimates(db, user, fake):
     task.required_info = [{"key": "a", "description": "arrival", "status": "estimate", "value": "about 20 min"},
                           {"key": "b", "description": "platform", "status": "unanswered", "value": None}]
     s = engine.fallback_summary(task)
-    assert "Simulated" in s and "Estimate — about 20 min" in s and "platform: Not answered" in s
+    assert "Rehearsal" in s and "Estimate — about 20 min" in s and "platform: Not answered" in s
 
 
 def test_invalid_transition_rejected(db, user, fake):

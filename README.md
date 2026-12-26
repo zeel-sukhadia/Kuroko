@@ -15,7 +15,7 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 | Get push notifications for answers, failures and follow-ups | Gets only questions that matter for the task, plus a short read-back |
 | Get the result in your language, with uncertainty stated | Can refuse, stop, ask for a callback or opt out, and is never called again after opting out |
 
-> **Calls are simulated for now.** No telephony provider is connected yet. On a simulated call, you play the recipient by typing or speaking their replies in a clearly labelled console. The `#/demo` screen can also have Sarvam 105B play the recipient. Every call record is stored with `mode = "simulated"`, and nothing is ever presented as a real phone call.
+> **Calls are rehearsals for now.** No phone line is connected yet, so no real phone rings. On the call screen the other person is played either by an AI stand-in (Sarvam 105B, speaking with a second Bulbul voice) or by you, typing or speaking their replies. Kuroko's side is the real engine. Every call screen is labelled "Rehearsal call", every call record is stored with `mode = "simulated"`, and nothing is ever presented as a real phone call.
 
 ## Sarvam products used
 
@@ -25,14 +25,13 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 | **Sarvam 105B** (`sarvam-105b`) | Plans the call and judges every answer, with reasoning on and strict JSON output | `backend/app/llm.py`: `ask_json` |
 | **Sarvam 105B** (`sarvam-105b-conversations`) | Writes what Kuroko says next, and the final report | `backend/app/llm.py`: `ask_json` |
 | **Bulbul** (`bulbul:v3`) | Speaks Kuroko's lines and reads you the result, in 11 languages | `backend/app/sarvam.py`: `synthesize` |
-| **Mayura** (`mayura:v1`) | English subtitles on the demo screen | `backend/app/sarvam.py`: `to_english` |
+| **Mayura** (`mayura:v1`) | Subtitles in your own language under every line of the call | `backend/app/sarvam.py`: `translate` |
 
 **Languages:** Hindi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Punjabi, Odia and English.
 
 ## Coming next
 
 - Real phone calls through Sarvam Voice Agents
-- A demo anyone can try without signing up
 - A live run in every supported language
 
 ---
@@ -57,7 +56,7 @@ flowchart TB
     U(["Requester<br/>phone or desktop browser"])
 
     subgraph PWA["web/ · React PWA (Vite + TS)"]
-        UI["Screens<br/>Home · Task · Inbox · Settings · Demo"]
+        UI["Screens<br/>Welcome · Calls · Call screen · Updates · Settings"]
         APIC["api.ts<br/>typed client, platform-neutral"]
         WEBTS["web.ts<br/>mic → 16 kHz WAV · push subscribe"]
         SW["sw.js service worker<br/>app-shell cache · push display"]
@@ -433,7 +432,7 @@ Checked against [docs.sarvam.ai](https://docs.sarvam.ai) in December 2026. All c
 
 - **Why `bulbul:v3` and not `v4-flash`:** Sarvam publishes a recommended voice of each gender for all 11 languages on v3. Kuroko needs that, because its grammar has to match the voice.
 - **Failures are explained.** A rejected key, no credits left, a rate limit and a timeout each give a clear message in the app. Only errors that a retry can fix are retried.
-- **Nothing is faked.** If the key is missing, the API returns 503 with the reason. The offline `LLM_MODE=mock` tags every line it writes as simulated.
+- **Nothing is faked.** If the key is missing, the API returns 503 with the reason. The offline `LLM_MODE=mock` tags every line it writes as practice output.
 
 ---
 
@@ -441,7 +440,7 @@ Checked against [docs.sarvam.ai](https://docs.sarvam.ai) in December 2026. All c
 
 ```
 backend/                 FastAPI + SQLAlchemy (Python venv in backend/.venv)
-  app/main.py            HTTP API: auth, tasks, approvals, simulator, speech, notifications, push
+  app/main.py            HTTP API: auth, guest sessions, tasks, approvals, rehearsal calls, subtitles, speech, notifications, push
   app/engine.py          task engine: state machine, planning, approval gate, conversation loop, follow-ups
   app/db.py              models: users, contacts, tasks, calls, turns, approvals, events, jobs, notifications
   app/worker.py          durable worker: follow-ups, redials, re-planning, Web Push, retention purge
@@ -449,14 +448,15 @@ backend/                 FastAPI + SQLAlchemy (Python venv in backend/.venv)
   app/sarvam.py          Saaras STT, Bulbul TTS, Mayura translation, languages, voices
   app/check.py           live check of every Sarvam model (python -m app.check)
   app/config.py          settings from .env (server-side only)
-  tests/                 72 tests: engine, Sarvam adapters, 105B routing and schemas, API auth, voices
+  tests/                 75 tests: engine, Sarvam adapters, 105B routing and schemas, API auth, voices
 web/                     Vite + React + TypeScript PWA
   src/api.ts             platform-neutral client + types (reused by React Native later)
   src/web.ts             web-only: recorder, service worker, push
+  src/App.tsx            welcome ("Try it now" without sign-up), language choice, updates
   src/Home.tsx           voice/text task entry, task list
-  src/TaskView.tsx       status, approvals, simulated-call console, result
+  src/TaskView.tsx       plan, your OK, report, facts, conversation
+  src/Call.tsx           phone-style call screen: ringing, live transcript, subtitles, hang-up
   src/Settings.tsx       language, approval and redial preferences, quiet hours, service status
-  src/Demo.tsx           one-screen recording demo (#/demo)
   public/sw.js           service worker; public/manifest.webmanifest
 ```
 
@@ -536,16 +536,16 @@ These cover:
 
 ---
 
-## Demo script (simulation)
+## Demo script (rehearsal call)
 
-1. Sign up, choose your language (e.g. Gujarati), and keep "Ask me before every call" on.
+1. Tap **Try it now** (no sign-up), choose your language (e.g. Gujarati), and keep "Ask me before every call" on.
 2. Speak or type: *"Call the conductor on +91 98765 43210 and ask when bus 21G reaches Guindy."* Leave the language as "Not sure". The model should infer Tamil from context or ask you.
-3. Approve. The reasons shown are your setting and the new number. The agent opens in Tamil, introducing itself as an AI assistant.
+3. Choose **I'll answer**, then tap **Call now**. The reasons shown are your setting and the new number. The call rings, connects, and Kuroko opens in Tamil, introducing itself as an AI assistant.
 4. As the conductor, reply *"பஸ் பக்கத்துல இருக்கு"* ("the bus is nearby"). The agent asks a targeted follow-up about the number of minutes. Reply *"சுமார் 15 நிமிஷம்"* ("about 15 minutes"). It reads that back; confirm it. You get the result in Gujarati, marked as an **estimate**.
-5. To test recovery, click **Drop the call** mid-conversation, then **Call again**. The new call resumes without repeating answered questions.
+5. To test recovery, tap the red **End call** button mid-conversation, then **Call again**. The new call resumes without repeating answered questions.
 6. Other paths to try: *"I'll confirm by 5 PM"* schedules a follow-up, *"don't call me again"* marks the contact as opted out, and asking the agent to pay pauses the call for your approval.
 
-For a hands-free recording, open `#/demo`. Sarvam 105B plays the recipient and speaks with a second Bulbul voice. The agent side is still the real engine.
+For a hands-free recording, choose **AI stand-in** before you tap **Call now**. Sarvam 105B plays the recipient and speaks with a second Bulbul voice, with subtitles in your language under each line. Kuroko's side is still the real engine.
 
 ---
 

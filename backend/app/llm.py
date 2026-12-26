@@ -21,7 +21,7 @@ MODEL = "sarvam-105b"
 TALK_MODEL = "sarvam-105b-conversations"
 # Schemas that need thought get the reasoning model at this effort. Everything else is wording: TALK_MODEL.
 REASONING = {"Plan": "medium", "Analysis": "low"}
-MOCK_TAG = "[Mock model: simulated, not Sarvam 105B]"
+MOCK_TAG = "[Practice mode, not Sarvam 105B]"
 # Pydantic still enforces these after the reply arrives; the API is only asked for the JSON shape.
 _NOT_SENT = {"title", "default", "pattern", "minLength", "maxLength", "minItems", "maxItems"}
 
@@ -141,7 +141,7 @@ class MockLLM:
     def _summary(self, p: dict) -> dict:
         facts = "; ".join(f"{f['description']}: {f.get('value') or '-'} ({f.get('status') or 'not asked'})"
                           for f in p["facts"])
-        return {"summary": f"{MOCK_TAG} Simulated call. {facts}"[:2000]}
+        return {"summary": f"{MOCK_TAG} Practice call. {facts}"[:2000]}
 
     def _analysis(self, p: dict) -> dict:
         lines = p["conversation"].splitlines()

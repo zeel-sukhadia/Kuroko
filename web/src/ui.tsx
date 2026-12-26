@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { ApiError, STATE_LABEL, TaskState, api } from "./api";
 import { Recorder, startRecording } from "./web";
 
@@ -24,21 +25,52 @@ export function ErrorNotice({ error }: { error: string | null }) {
   return <div className="notice notice-error" role="alert">{error}</div>;
 }
 
-const TONE: Partial<Record<TaskState, string>> = {
-  AWAITING_INPUT: "act", AWAITING_APPROVAL: "act", NEEDS_HUMAN_HELP: "act", WAITING_RETRY: "act",
-  PLANNING: "live", CALLING: "live", CLARIFYING: "live", VERIFYING: "live",
-  COMPLETED: "done", WAITING_FOLLOW_UP: "done", FAILED: "off", CANCELLED: "off",
+const ICONS = {
+  phone: <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />,
+  mic: <><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3" /></>,
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />,
+  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></>,
+  sliders: <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />,
+  arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
+  back: <path d="M15 18l-6-6 6-6" />,
+  check: <path d="M20 6L9 17l-5-5" />,
+  volume: <><path d="M11 5L6 9H2v6h4l5 4V5z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18.4 5.6a9 9 0 0 1 0 12.8" /></>,
+  plus: <path d="M12 5v14M5 12h14" />,
 };
-const GLYPH: Record<string, string> = { act: "▲", live: "●", done: "■", off: "—" };
+export type IconName = keyof typeof ICONS;
 
-export function StateTag({ state }: { state: TaskState }) {
-  const tone = TONE[state] ?? "off";
-  return <span className="state" data-tone={tone}><span aria-hidden>{GLYPH[tone]}</span>{STATE_LABEL[state]}</span>;
+export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
+  return (
+    <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden focusable="false">{ICONS[name]}</svg>
+  );
 }
 
-/** Records up to 30 s, transcribes with Saaras (server-side), hands back text for the user to confirm. */
-export function VoiceButton({ language, onText, enabled, big = false, label = "Speak" }: {
-  language: string; onText: (t: string) => void; enabled: boolean; big?: boolean; label?: string;
+/** The Kuroko mark: a stagehand in a black hood and veil, standing in a persimmon spotlight. */
+export function Logo({ size = 36 }: { size?: number }) {
+  return (
+    <svg className="logo" width={size} height={size} viewBox="0 0 64 64" aria-hidden focusable="false">
+      <circle cx="32" cy="32" r="32" fill="#ee6a2f" />
+      <path d="M8 68c0-15 10-24 24-24s24 9 24 24z" fill="#0b0b0d" />
+      <path d="M17 32c0-13 6-21 15-21s15 8 15 21v10c0 4-7 7-15 7s-15-3-15-7z" fill="#0b0b0d" />
+      <rect x="23" y="23" width="18" height="17" rx="3.5" fill="#3a3a44" />
+    </svg>
+  );
+}
+
+const TONE: Partial<Record<TaskState, string>> = {
+  AWAITING_INPUT: "act", AWAITING_APPROVAL: "act", NEEDS_HUMAN_HELP: "act", WAITING_RETRY: "act",
+  NEW: "live", PLANNING: "live", CALLING: "live", CLARIFYING: "live", VERIFYING: "live",
+  COMPLETED: "done", WAITING_FOLLOW_UP: "done", FAILED: "off", CANCELLED: "off",
+};
+
+export function StateTag({ state }: { state: TaskState }) {
+  return <span className="state" data-tone={TONE[state] ?? "off"}><i className="dot" aria-hidden />{STATE_LABEL[state]}</span>;
+}
+
+/** Records up to 30 s, transcribes with Saaras (server-side), hands back text for the user to check. */
+export function VoiceButton({ language, onText, enabled, label = "Speak" }: {
+  language: string; onText: (t: string) => void; enabled: boolean; label?: string;
 }) {
   const [phase, setPhase] = useState<"idle" | "rec" | "stt">("idle");
   const [msg, setMsg] = useState<string | null>(null);
@@ -52,10 +84,10 @@ export function VoiceButton({ language, onText, enabled, big = false, label = "S
     try {
       const wav = await r.stop();
       const { transcript, empty } = await api.stt(wav, language);
-      if (empty) setMsg("Didn't catch that — try again a little closer to the mic, or type.");
+      if (empty) setMsg("I didn't catch that. Try again a little closer to the mic, or type.");
       else onText(transcript);
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : "Transcription failed");
+      setMsg(e instanceof Error ? e.message : "I couldn't turn that into text.");
     } finally {
       setPhase("idle");
     }
@@ -68,21 +100,20 @@ export function VoiceButton({ language, onText, enabled, big = false, label = "S
       rec.current = await startRecording(() => void stop());
       setPhase("rec");
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : "Microphone unavailable");
+      setMsg(e instanceof Error ? e.message : "The microphone isn't available.");
     }
   }
 
-  const text = phase === "rec" ? "Stop" : phase === "stt" ? "Listening…" : label;
+  const text = !enabled ? "Voice isn't available right now. Please type."
+    : phase === "rec" ? "Listening… tap to stop" : phase === "stt" ? "Writing it down…" : label;
   return (
-    <div className="stack" style={{ display: "grid", justifyItems: big ? "center" : "start" }}>
-      <button type="button" className={big ? "circle-btn" : "circle-btn circle-sm"} aria-pressed={phase === "rec"}
-        disabled={!enabled || phase === "stt"} onClick={toggle}
-        aria-label={phase === "rec" ? "Stop recording" : label}>
-        <span className="glyph" aria-hidden>{phase === "rec" ? "■" : "●"}</span>
-        <span>{text}</span>
+    <div className="voice">
+      <button type="button" className="mic" data-phase={phase} aria-pressed={phase === "rec"}
+        disabled={!enabled || phase === "stt"} onClick={toggle} aria-label={phase === "rec" ? "Stop recording" : label}>
+        <Icon name={phase === "rec" ? "stop" : "mic"} size={22} />
       </button>
-      {!enabled && <p className="small">Voice input needs the Sarvam API key on the server. You can type instead.</p>}
-      {msg && <p className="small" role="status">{msg}</p>}
+      <span className="voice-label">{text}</span>
+      {msg && <p className="hint" role="status">{msg}</p>}
     </div>
   );
 }
@@ -91,14 +122,14 @@ export function ListenButton({ url, enabled }: { url: string; enabled: boolean }
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   if (!enabled) return null;
   return (
-    <button type="button" className="btn btn-ghost" disabled={state === "loading"} onClick={() => {
+    <button type="button" className="btn btn-sm listen" disabled={state === "loading"} onClick={() => {
       setState("loading");
       const a = new Audio(url);
       a.oncanplay = () => setState("idle");
       a.onerror = () => setState("error");
       void a.play().catch(() => setState("error"));
     }}>
-      <span aria-hidden>▶</span> {state === "loading" ? "Loading…" : state === "error" ? "Audio unavailable" : "Listen"}
+      <Icon name="volume" size={16} /> {state === "loading" ? "Loading…" : state === "error" ? "No audio" : "Listen"}
     </button>
   );
 }
@@ -115,18 +146,35 @@ export function LanguageGrid({ languages, value, onChange }: {
   );
 }
 
+export function Toggle({ checked, onChange, disabled, children }: {
+  checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; children: ReactNode;
+}) {
+  return (
+    <label className="toggle">
+      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <span className="track" aria-hidden />
+      <span>{children}</span>
+    </label>
+  );
+}
+
 export function fmtTime(iso: string | null) {
   if (!iso) return "";
   const d = new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z");
   return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+export const initials = (n: string) =>
+  n.split(/\s+/).filter((w) => /\p{L}/u.test(w)).map((w) => w[0]).slice(0, 2).join("").toUpperCase() || "?";
+export const mmss = (ms: number) =>
+  `${String(Math.floor(ms / 60000)).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+
 /** 10-digit Indian phone number: digits only, never more than 10 (the backend enforces the same rule). */
-export function PhoneInput({ value, onChange, required = false }: {
-  value: string; onChange: (digits: string) => void; required?: boolean;
+export function PhoneInput({ value, onChange, required = false, id }: {
+  value: string; onChange: (digits: string) => void; required?: boolean; id?: string;
 }) {
   return (
-    <input className="input" type="tel" inputMode="numeric" autoComplete="tel-national" maxLength={10}
+    <input id={id} className="input" type="tel" inputMode="numeric" autoComplete="tel-national" maxLength={10}
       pattern="\d{10}" title="Exactly 10 digits" placeholder="10-digit number" required={required}
       value={value} onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 10))} />
   );
