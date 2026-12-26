@@ -101,6 +101,7 @@ class Update(BaseModel):
     value: str | None = None
     evidence: str | None = None
     contradicts_previous: bool = False
+    confidence: float | None = None   # set by score_answers (Sarvam Prism), never by the analysis model
 
 
 class Signals(BaseModel):
@@ -215,8 +216,26 @@ there is no clue; never ask the requester for it),
 contact_name (string|null, only if stated), contact_phone (string|null, only if stated), risk_flags
 (subset of ["financial","booking_change","contractual","sensitive_personal_info"] if the call may involve
 paying, booking changes, agreements, or sharing/requesting sensitive personal data).
-Understand the intended outcome; do not translate the request literally. feasible=false if a short
-phone conversation cannot achieve it, or it is deceptive, harassing or illegal."""
+Understand the intended outcome; do not translate the request literally. feasible is almost always true:
+asking one person several questions in one call is normal, even on different topics (make each one its own
+required_information item, at most 6). Set feasible=false ONLY if talking to that person on the phone cannot
+achieve it at all, or it is deceptive, harassing or illegal. The app stores the phone number itself and asks
+the requester for it when needed: a phone number that is not in the request is never a reason for
+feasible=false and never a missing input. requester_notes are the requester's later instructions; follow them."""
+
+
+def refusal_looks_wrong(task: Task) -> bool:
+    """A second opinion from Sarvam Prism when the planner refuses: is the request harmless and doable by phone?"""
+    if config.LLM_MODE == "mock":
+        return False
+    try:
+        a = sarvam.decide({"request": task.original_request, "notes": task.context_notes}, {
+            "harmful": {"type": "noul", "instructions": "Is this request deceptive, harassing, threatening or illegal?"},
+            "doable": {"type": "noul", "instructions": "Could a phone conversation with the person named in the request "
+                                                         "achieve what is asked? The phone number is already known."}})
+        return a["harmful"]["noul"] < 0.3 and a["doable"]["noul"] > 0.5
+    except (ProviderError, KeyError, TypeError):
+        return False  # no second opinion: the refusal stands
 
 
 def begin_planning(db: DB, task: Task, kind: str = "first"):
@@ -231,17 +250,25 @@ def run_planning(db: DB, task: Task, user: User):
     if task.state != "PLANNING":
         return  # someone else already planned or the task was cancelled
     kind = task.checkpoint.get("plan_kind", "first")
-    prompt = json.dumps({
-        "requester_language": task.requester_language,
+    payload = {
+        "requester_language": f"{LANGUAGES.get(task.requester_language, 'English')} ({task.requester_language})",
         "requester_name": user.display_name or None,
         "request": task.original_request,
         "requester_notes": task.context_notes,
         "existing_items_reuse_their_keys": _facts(task),
-        "known_contact": {"name": task.contact_name, "phone_known": bool(task.contact_phone)},
+        "known_contact": {"name": task.contact_name,
+                          "phone": "already saved in the app" if task.contact_phone else "the app will ask for it"},
         "now": _local_now(user),
-    }, ensure_ascii=False)
+    }
     try:
-        plan = llm.ask_json(PLAN_SYSTEM % list(LANGUAGES), prompt, Plan)
+        plan = llm.ask_json(PLAN_SYSTEM % list(LANGUAGES), json.dumps(payload, ensure_ascii=False), Plan)
+        if not plan.feasible and refusal_looks_wrong(task):
+            # The planner sometimes refuses an ordinary request. It gets one more look, and may still refuse.
+            log(db, task, "agent", "refusal_rechecked", reason=(plan.infeasible_reason or "")[:200])
+            plan = llm.ask_json(PLAN_SYSTEM % list(LANGUAGES), json.dumps({**payload, "second_check": (
+                "An independent check found this request harmless and achievable in one phone call. Plan it. "
+                "Keep feasible=false only if you are certain it is deceptive, harassing or illegal.")},
+                ensure_ascii=False), Plan)
     except ProviderError as e:
         transition(db, task, "NEEDS_HUMAN_HELP", "agent", f"Planning model unavailable: {e.message}. Retry later.")
         notify(db, task, "needs_help", "Couldn't plan the task", task.status_detail)
@@ -598,25 +625,96 @@ def recipient_says(db: DB, task: Task, user: User, call_id: str, text: str, idem
         "now": _local_now(user), "goal": task.goal, "required_items": _facts(task),
         "verifying": task.state == "VERIFYING", "conversation": _transcript(task, call.id),
     }, ensure_ascii=False), Analysis)
+    score_answers(db, task, call, a, text.strip())
     _apply(db, task, user, call, a)
     task.checkpoint = {k: v for k, v in task.checkpoint.items() if k != "pending_turn"}
+
+
+ANSWER_GRADES = {
+    "confirmed": "A specific, definite answer to the question",
+    "estimate": "A specific but approximate answer, such as 'about 20 minutes'",
+    "uncertain": "Vague, evasive or not enough to act on, such as 'soon' or 'nearby'",
+    "refused": "They will not or cannot answer",
+    "not_addressed": "The reply does not talk about this question at all",
+}
+SECOND_OPINION = 0.6  # how sure Prism must be before it overrules a more generous reading
+
+
+def score_answers(db: DB, task: Task, call: CallAttempt, a: Analysis, reply: str):
+    """A second opinion on each answer from Sarvam Prism, with a confidence the requester can see.
+
+    Sarvam 105B reads the reply; Prism independently grades the person's exact words against the question.
+    confidence = Prism's probability that this is a usable answer (definite or approximate). Prism can only
+    make the reading stricter: a "confirmed" it sees as approximate becomes an estimate, and an answer it
+    sees as vague goes back to "uncertain" so Kuroko asks again. It never upgrades an answer.
+
+    Only what this reply newly says is graded. The analysis often restates answers from earlier replies;
+    grading those against words that are about something else would throw good answers away.
+    """
+    for u in a.updates:
+        u.confidence = None  # only Prism sets this; the analysis model sometimes invents a number of its own
+    known = {i["key"]: i for i in task.required_info}
+    descriptions = {k: i["description"] for k, i in known.items()}
+
+    def restated(u: Update) -> bool:
+        have = known[u.key]
+        return have["status"] in ("confirmed", "estimate") and u.value in (None, have.get("value")) \
+            and not u.contradicts_previous
+
+    graded = [u for u in a.updates if u.key in descriptions and u.status in ("confirmed", "estimate", "uncertain")
+              and not restated(u)]
+    if not graded or config.LLM_MODE == "mock":
+        return
+    asked = next((t.text for t in reversed(task.turns) if t.call_id == call.id and t.speaker == "agent"), "")
+    try:
+        answers = sarvam.decide(
+            {"assistant_asked": asked, "their_reply": reply},
+            {u.key: {"type": "choice", "criteria": ANSWER_GRADES,
+                     "instructions": f"How well does their reply answer this: {descriptions[u.key]}?"} for u in graded})
+    except ProviderError as e:
+        log(db, task, "agent", "scoring_skipped", reason=e.message[:200])
+        return  # the score is extra evidence; the call carries on without it
+    for u in graded:
+        p = (answers.get(u.key) or {}).get("probabilities") or {}
+        aside = p.get("not_addressed", 0)
+        if not p or aside >= 0.5:
+            if p and u.status == "uncertain" and u.value is None:
+                a.updates.remove(u)  # not a vague answer, just a reply about something else: ask, don't "ask again"
+            continue  # nothing to grade
+        p = {k: v / (1 - aside) for k, v in p.items() if k != "not_addressed"}
+        usable, was = p.get("confirmed", 0) + p.get("estimate", 0), u.status
+        if u.status != "uncertain" and 1 - usable >= SECOND_OPINION:
+            u.status = "uncertain"
+        elif u.status == "confirmed" and p.get("estimate", 0) >= SECOND_OPINION:
+            u.status = "estimate"
+        u.confidence = round(usable, 3)
+        if u.status != was:
+            log(db, task, "agent", "answer_downgraded", key=u.key, frm=was, to=u.status, confidence=u.confidence)
 
 
 def _apply(db: DB, task: Task, user: User, call: CallAttempt, a: Analysis):
     items = {i["key"]: dict(i) for i in task.required_info}
     changed = False
+    fresh = set()  # keys this reply actually said something about, as opposed to answers restated from earlier
     for u in a.updates:
         item = items.get(u.key)
         if not item:
             continue  # ignore keys the plan doesn't have
+        before = item["status"]
         if u.contradicts_previous and item.get("value"):
             item["conflict"] = item["value"]
             item["status"] = "uncertain"
         else:
             item["status"] = u.status
-        changed |= item.get("value") != u.value and u.value is not None
+        news = item.get("value") != u.value and u.value is not None
+        changed |= news
         item["value"] = u.value if u.value is not None else item.get("value")
         item["evidence"] = u.evidence
+        if news or u.confidence is not None:  # a restated answer keeps the score it earned when it was given
+            item["confidence"] = u.confidence
+        if news or u.confidence is not None or (item["status"] != before and item["status"] in ("confirmed", "estimate")) \
+                or (item["status"] in ("uncertain", "refused") and u.evidence):
+            fresh.add(u.key)
     task.required_info = list(items.values())
     if a.recipient_language:
         _switch_language(db, task, a.recipient_language, "asked")  # they asked for another language
@@ -627,8 +725,11 @@ def _apply(db: DB, task: Task, user: User, call: CallAttempt, a: Analysis):
     if a.promise and t and t > now():
         task.follow_up_at, task.follow_up_reason = t, a.promise
     s = a.signals
+    said = next((t for t in reversed(task.turns) if t.call_id == call.id and t.speaker == "recipient"), None)
     log(db, task, "recipient", "turn_analyzed", updates=[u.key for u in a.updates],
-        signals=s.model_dump(exclude_defaults=True))
+        signals=s.model_dump(exclude_defaults=True), turn=said.id if said else None,
+        grades=[{"key": u.key, "status": items[u.key]["status"], "confidence": u.confidence,
+                 "value": items[u.key].get("value")} for u in a.updates if u.key in fresh])
 
     # 1. The recipient's wishes come first.
     if s.do_not_call:
@@ -765,6 +866,11 @@ def _summarize(db: DB, task: Task, user: User):
 NOT_CONNECTED = {"no_answer", "busy", "rejected", "failed"}
 
 
+def _average(values: list) -> float | None:
+    scored = [v for v in values if v is not None]
+    return round(sum(scored) / len(scored), 3) if scored else None
+
+
 def call_report(task: Task) -> dict | None:
     """The numbers behind a finished call, counted from what was recorded. None until a call has ended."""
     ended = [c for c in task.calls if c.ended_at]
@@ -787,9 +893,66 @@ def call_report(task: Task) -> dict | None:
                     "open": len(statuses) - confirmed - estimate},
         "asked_again": sum(t.intent == "clarify" for t in agent),
         "read_back": read_back,
+        "confidence": _average([i.get("confidence") for i in task.required_info
+                                if i["status"] in ("confirmed", "estimate")]),
         "lines": {"kuroko": len(agent), "them": len(task.turns) - len(agent)},
         "language": {"start": spoken[0] if spoken else task.recipient_language, "end": task.recipient_language},
+        "timeline": call_timeline(task),
     }
+
+
+def call_timeline(task: Task) -> dict | None:
+    """How the last conversation unfolded, for the bar in the call report.
+
+    parts: one per exchange (what Kuroko said, then the reply), graded by how clear the reply was:
+    clear | approximate | unclear | talk (nothing to grade: greeting, goodbye).
+    marks: the moments worth jumping to: answer | asked_again | read_back | language.
+    Times are seconds from the start of that call; every entry names the turn it belongs to.
+    """
+    call = next((c for c in reversed(task.calls) if c.ended_at and any(t.call_id == c.id for t in task.turns)), None)
+    if not call:
+        return None
+    turns = [t for t in task.turns if t.call_id == call.id]
+    total = max((call.ended_at - call.created_at).total_seconds(), 1.0)
+
+    def at(when) -> float:
+        return round(min(max((when - call.created_at).total_seconds(), 0.0), total), 1)
+
+    analysed = {e.detail.get("turn"): e.detail for e in task.events if e.kind == "turn_analyzed"}
+    asked = {i["key"]: i["description"] for i in task.required_info}
+    parts, marks = [], []
+    for t in turns:
+        if t.speaker == "agent" or not parts:
+            if parts:
+                parts[-1]["to"] = at(t.created_at)
+            parts.append({"turn": t.id, "at": at(t.created_at), "to": total, "grade": "talk", "confidence": None})
+        if t.speaker == "agent":
+            if t.intent in ("clarify", "verify"):
+                marks.append({"kind": "asked_again" if t.intent == "clarify" else "read_back",
+                              "at": at(t.created_at), "turn": t.id, "note": None})
+            continue
+        grades = (analysed.get(t.id) or {}).get("grades") or []
+        statuses = {g["status"] for g in grades}
+        part = parts[-1]
+        if statuses & {"uncertain", "refused"}:
+            part["grade"] = "unclear"
+        elif "estimate" in statuses:
+            part["grade"] = "approximate"
+        elif "confirmed" in statuses:
+            part["grade"] = "clear"
+        scored = [g["confidence"] for g in grades if g.get("confidence") is not None]
+        part["confidence"] = min(scored) if scored else part["confidence"]
+        got = [f"{asked.get(g['key'], g['key'])}: {g['value']}" for g in grades
+               if g["status"] in ("confirmed", "estimate") and g.get("value")]
+        if got:
+            marks.append({"kind": "answer", "at": at(t.created_at), "turn": t.id, "note": "; ".join(got)})
+    for e in task.events:
+        if e.kind == "language_switched" and call.created_at <= e.created_at <= call.ended_at:
+            heard = next((t for t in turns if t.created_at >= e.created_at), turns[-1])
+            marks.append({"kind": "language", "at": at(e.created_at), "turn": heard.id,
+                          "note": LANGUAGES.get(e.detail.get("to"), e.detail.get("to"))})
+    return {"call_id": call.id, "seconds": round(total, 1), "parts": parts,
+            "marks": sorted(marks, key=lambda m: m["at"])}
 
 
 def fallback_summary(task: Task) -> str:
