@@ -58,15 +58,19 @@ def complete(messages: list[dict], schema: type[BaseModel]) -> str:
                 "name": schema.__name__.lower(), "strict": True, "schema": strict_schema(schema)}}}
     if effort:
         body["reasoning_effort"] = effort
-    r = request("sarvam-105b", "POST", "/v2/chat/completions", timeout=config.LLM_TIMEOUT, attempts=2, json=body)
-    try:
-        choice = r["choices"][0]
-        text = choice["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        raise ProviderError("sarvam-105b", "malformed response")
-    if choice.get("finish_reason") == "length":
-        raise ProviderError("sarvam-105b", "the reply was cut off before it finished", retryable=True)
-    return text or ""
+    for attempt in (1, 2):
+        r = request("sarvam-105b", "POST", "/v2/chat/completions", timeout=config.LLM_TIMEOUT, attempts=2, json=body)
+        try:
+            choice = r["choices"][0]
+            text = choice["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise ProviderError("sarvam-105b", "malformed response")
+        if choice.get("finish_reason") != "length":
+            return text or ""
+        # The model ran to its token limit, usually by thinking too long. The same question mostly comes back
+        # whole the second time, so ask once more before the person on the call sees an error.
+        log.warning("%s reply was cut off (attempt %d)", schema.__name__, attempt)
+    raise ProviderError("sarvam-105b", "the reply was cut off before it finished", retryable=True)
 
 
 def _extract_json(text: str) -> dict:

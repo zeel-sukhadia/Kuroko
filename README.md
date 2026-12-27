@@ -6,6 +6,8 @@
 
 **You speak your language. Kuroko speaks theirs.** Built on Sarvam AI.
 
+**Try it live: [kuroko-orcin.vercel.app](https://kuroko-orcin.vercel.app)** · tap **Try it now**, no sign-up needed.
+
 Kuroko is for the phone call you keep putting off: the plumber, the clinic, the supplier, the bus conductor who speaks another language. You say what you need. Kuroko makes the call, asks the questions, asks again when an answer is vague, and brings back the answer in your language.
 
 ## At a glance
@@ -17,9 +19,10 @@ Kuroko is for the phone call you keep putting off: the plumber, the clinic, the 
 | **Hackathon track** | Stop Procrastinating (Resolution 05) |
 | **Sarvam products (6)** | Sarvam 105B, Sarvam Prism, Saaras, Bulbul, Mayura and Sarvam Voice Agents. No other AI provider is used. [What each one does](#sarvam-products-used) |
 | **Indian languages (10)** | Hindi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Punjabi and Odia, plus English. [What works in each](#languages) |
+| **Live link** | [kuroko-orcin.vercel.app](https://kuroko-orcin.vercel.app). **Try it now** runs a rehearsal call with no sign-up; a free account gets 3 real phone calls |
 | **Run it yourself** | [Setup](#setup) takes about five minutes and needs one Sarvam API key. In the app, **Try it now** needs no sign-up |
 | **Real phone calls** | Through Sarvam Voice Agents. One real call has been run end to end, in Gujarati. Without a phone line, every call is a clearly labelled rehearsal |
-| **Tests** | 148 automated tests, all offline |
+| **Tests** | 150 automated tests, all offline |
 
 **Contents:** [Sarvam products used](#sarvam-products-used) · [Languages](#languages) · [The app](#the-app) · [Setup](#setup) · [Try a call](#try-a-call-rehearsal) · [Architecture](#architecture) · [Testing](#testing) · [Status and known limitations](#status-and-known-limitations)
 
@@ -526,7 +529,7 @@ backend/                 FastAPI + SQLAlchemy (Python venv in backend/.venv)
   app/voice.py           real phone calls: Sarvam Voice Agents request, fetching the result, the signed result address
   app/check.py           live check of every Sarvam model (python -m app.check)
   app/config.py          settings from .env (server-side only)
-  tests/                 148 tests: engine, real calls, who may ring a real phone, insights, Sarvam adapters, 105B routing and schemas, API auth, voices
+  tests/                 150 tests: engine, real calls, who may ring a real phone, insights, Sarvam adapters, 105B routing and schemas, API auth, voices
 web/                     Vite + React + TypeScript PWA
   src/api.ts             platform-neutral client + types (reused by React Native later)
   src/web.ts             web-only: recorder, service worker, push
@@ -653,7 +656,7 @@ On a phone, the microphone and Web Push need HTTPS. Use `npm run build && npm ru
 ## Testing
 
 ```powershell
-cd backend; .venv\Scripts\python -m pytest -q     # 148 tests, offline (HTTP and models mocked)
+cd backend; .venv\Scripts\python -m pytest -q     # 150 tests, offline (HTTP and models mocked)
 ```
 
 These cover:
@@ -693,9 +696,10 @@ For a hands-free recording, choose **AI stand-in** before you tap **Call now**. 
 ## Status and known limitations
 
 - **Real calls:** built on Sarvam Voice Agents and tested with mocked HTTP and a local stand-in for Sarvam's phone service. One call placed by Kuroko to a real phone has been run end to end (in Gujarati: placed, answered, transcript fetched, report written); other languages, no-answer and failed calls have not been run on the real line yet. On a real call the conversation is not shown live, the screen learns that the call ended up to a minute after the hang-up, line times on the timeline are estimated, and a ringing call cannot be hung up from the app. See [docs/real-calls.md](docs/real-calls.md).
-- **Live link and demo video:** not published yet. Until then, [Setup](#setup) runs the whole app locally. [docs/hosting.md](docs/hosting.md) has the steps for a public link on Vercel and Neon; that deployment has not been run yet.
+- **Live link:** [kuroko-orcin.vercel.app](https://kuroko-orcin.vercel.app), hosted on Vercel with a Neon PostgreSQL database ([how it is hosted](docs/hosting.md)). Rehearsal calls have been run end to end on it. On this host redials and follow-ups run only while the app is open, and push notifications are off.
+- **Demo video:** not published yet.
 - **Live Sarvam run:** rehearsal calls have been run end to end with a real key, and the automated tests mock HTTP. Speed and credit use have not been measured, and not every language has been run by hand. `python -m app.check` checks your key against every model.
 - **Sign-up:** an email address is not verified yet.
 - **Phone numbers:** only Indian numbers (10 digits, normalized to `+91…`).
-- **PostgreSQL:** the test suite passes on PostgreSQL 16 and a full rehearsal call has been run on it, both on a local server. A hosted database (Neon) has not been tried yet.
+- **PostgreSQL:** the test suite passes on PostgreSQL 16 and a full rehearsal call has been run on it, on a local server. The live link runs on a hosted PostgreSQL (Neon).
 - **Native app:** not started. React Native comes after the web version is stable.
