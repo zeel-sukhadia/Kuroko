@@ -179,6 +179,9 @@ export default function CallPanel({ task, meta, dial, answerer, onAnswerer, onTa
   const answererRef = useRef(answerer);
   answererRef.current = answerer;
   const resolveHuman = useRef<((text: string | null) => void) | null>(null);
+  // A reply the engine has not accepted yet. "Try again" sends this same line with the same key, so the
+  // conversation never gets a second copy of it.
+  const unsent = useRef<{ callId: string; text: string; key: string } | null>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   useEffect(() => { panelRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }); }, []);
@@ -234,7 +237,10 @@ export default function CallPanel({ task, meta, dial, answerer, onAnswerer, onTa
 
           let text: string;
           let audio: string | null = null;
-          if (answererRef.current === "ai") {
+          const again = unsent.current?.callId === t.active_call.id ? unsent.current : null;
+          if (again) {
+            text = again.text;
+          } else if (answererRef.current === "ai") {
             setThinking("them");
             const line = await api.standInReply(t.id);
             if (!live()) return;
@@ -250,7 +256,8 @@ export default function CallPanel({ task, meta, dial, answerer, onAnswerer, onTa
           }
           if (foreign(null)) subs.want([text]);
           setPending(text);
-          const reply = api.simReply(t.id, t.active_call.id, text, crypto.randomUUID());
+          unsent.current = again ?? { callId: t.active_call.id, text, key: crypto.randomUUID() };
+          const reply = api.simReply(t.id, t.active_call.id, text, unsent.current.key);
           reply.catch(() => {}); // handled when awaited below
           if (audio) {
             setSpeaking("pending");
@@ -260,6 +267,7 @@ export default function CallPanel({ task, meta, dial, answerer, onAnswerer, onTa
           }
           setThinking("agent");
           t = await reply;
+          unsent.current = null;
           if (!live()) return;
           setThinking(null);
           setPending(null);

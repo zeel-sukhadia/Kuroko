@@ -76,6 +76,19 @@ def test_never_returns_a_guess(api, r, match):
         llm.ask_json("s", "u", Plan)
 
 
+def test_a_cut_off_reply_is_asked_for_once_more(api):
+    api.replies = [reply('{"goal"', "length"), reply(json.dumps(PLAN))]
+    assert llm.ask_json("s", "u", Plan).goal == "Ask the time"
+    assert len(api.calls) == 2 and api.calls[0]["json"] == api.calls[1]["json"]  # the same question, not a repair
+
+
+def test_cut_off_twice_fails_loudly(api):
+    api.replies = [reply('{"goal"', "length")]
+    with pytest.raises(sarvam.ProviderError, match="cut off") as e:
+        llm.ask_json("s", "u", Plan)
+    assert len(api.calls) == 2 and e.value.retryable
+
+
 def test_plan_drops_unsupported_language_and_unknown_risk():
     p = Plan.model_validate({**PLAN, "recipient_language": "fr-FR", "risk_flags": ["financial", "rocket"]})
     assert p.recipient_language is None and p.risk_flags == ["financial"]

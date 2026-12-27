@@ -3,11 +3,11 @@
 This puts Kuroko on a public link: the app and its API on [Vercel](https://vercel.com), the database on
 [Neon](https://neon.com) (PostgreSQL). Both have a free plan that is enough to start.
 
-**What has been checked.** The whole test suite (148 tests) passes on PostgreSQL 16, and a full rehearsal call
-(plan, approval, six exchanges, report, audio) was run through the API on PostgreSQL. The Vercel and Neon
-settings below follow their documentation as of 27 December 2026. **A deployment to Vercel itself has not been
-run yet**, so expect to adjust a setting or two on the first deploy; [If something goes wrong](#if-something-goes-wrong)
-covers the likely ones.
+**What has been checked.** The whole test suite (150 tests) passes on PostgreSQL 16. Kuroko has been deployed
+this way at [kuroko-orcin.vercel.app](https://kuroko-orcin.vercel.app): the first deploy built without changes, and rehearsal
+calls run end to end there (guest sign-in, plan, approval, call, report, audio) on a Neon database. A real phone
+call from the hosted link, the daily scheduled request and a failed build have not been tried yet;
+[If something goes wrong](#if-something-goes-wrong) covers the likely problems.
 
 ## What is different on a hosted link
 
