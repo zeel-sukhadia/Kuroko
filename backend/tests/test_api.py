@@ -104,3 +104,55 @@ def test_kuroko_says_hello_in_its_own_fixed_words_and_only_once_per_language(cli
     assert spoken == [("नमस्ते!", "hi-IN")]
     assert set(main.KUROKO_HELLO) == set(sarvam.LANGUAGES)
     assert client.get("/api/kuroko/hello/fr-FR").status_code == 404
+
+
+# ---- a host with no always-on worker (Vercel): due jobs run from requests
+
+def _due_follow_up(db, email):
+    """A task of this account whose scheduled follow-up is already due."""
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.db import Job, Task, User, now
+    owner = db.scalar(select(User).where(User.email == email))
+    task = Task(user_id=owner.id, original_request="x", requester_language="gu-IN", state="WAITING_FOLLOW_UP",
+                follow_up_at=now() - timedelta(minutes=1))
+    db.add(task)
+    db.flush()
+    db.add(Job(task_id=task.id, kind="follow_up_due", run_at=now() - timedelta(minutes=1), dedupe_key=f"{task.id}:f"))
+    db.commit()
+    return task
+
+
+def _job(db, task):
+    from sqlalchemy import select
+    from app.db import Job
+    db.expire_all()
+    return db.scalar(select(Job).where(Job.task_id == task.id))
+
+
+def test_due_jobs_wait_for_the_worker_unless_the_host_has_none(client, db, monkeypatch):
+    from app.main import app
+    _signup(client, "a@x.com")
+    other = TestClient(app)
+    _signup(other, "b@x.com")
+    mine, theirs = _due_follow_up(db, "a@x.com"), _due_follow_up(db, "b@x.com")
+    client.get("/api/notifications")
+    assert _job(db, mine).status == "pending"  # a normal host: the worker process runs it
+    monkeypatch.setattr(config, "JOBS_ON_REQUEST", True)
+    client.get("/api/notifications")
+    assert _job(db, mine).status == "done"  # no worker: it runs when its owner's app asks for updates
+    assert _job(db, theirs).status == "pending"  # and never on somebody else's request
+    assert [n["kind"] for n in client.get("/api/notifications").json()] == ["follow_up_due"]
+
+
+def test_the_scheduled_request_runs_one_worker_pass_and_needs_the_secret(client, db, monkeypatch):
+    _signup(client, "a@x.com")
+    task = _due_follow_up(db, "a@x.com")
+    assert client.post("/api/cron/tick").status_code == 404  # no secret set: the address does not exist
+    monkeypatch.setattr(config, "CRON_SECRET", "s3cret-value")
+    assert client.get("/api/cron/tick").status_code == 404
+    assert client.get("/api/cron/tick", headers={"Authorization": "Bearer wrong"}).status_code == 404
+    assert _job(db, task).status == "pending"
+    r = client.get("/api/cron/tick", headers={"Authorization": "Bearer s3cret-value"})
+    assert r.status_code == 200 and r.json() == {"ok": True, "jobs": 1}
+    assert _job(db, task).status == "done"

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session as DB
 from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
 
-from . import config, engine, insights, llm, sarvam, voice
+from . import config, engine, insights, llm, sarvam, voice, worker
 from .db import (Approval, CallAttempt, Contact, Notification, PushSubscription, Session, SessionLocal, Task, User,
                  init_db, now)
 from .sarvam import LANGUAGES, ProviderError
@@ -718,10 +718,28 @@ def owner_insights(days: int = 14, user: User = Depends(current_user), db: DB = 
     return insights.build(db, user, min(max(days, 1), 90))
 
 
+# ---------------------------------------------------------------- the worker, as a scheduled request
+
+@app.api_route("/api/cron/tick", methods=["GET", "POST"])
+def cron_tick(request: Request, db: DB = Depends(get_db)):
+    """One full pass of the worker, for a host that cannot run it as a process. The caller (Vercel Cron, or any
+    scheduler) proves itself with CRON_SECRET; without the secret set, this address does not exist."""
+    sent = request.headers.get("authorization", "")
+    if not config.CRON_SECRET or not hmac.compare_digest(sent.encode(), f"Bearer {config.CRON_SECRET}".encode()):
+        raise HTTPException(404, "Not found")
+    return {"ok": True, **worker.tick(db, purge=True)}
+
+
 # ---------------------------------------------------------------- notifications & push
 
 @app.get("/api/notifications")
 def notifications(user: User = Depends(current_user), db: DB = Depends(get_db)):
+    if config.JOBS_ON_REQUEST:  # no worker process on this host: this user's due redials and follow-ups run now
+        try:
+            worker.process_jobs(db, user_id=user.id)
+        except Exception:
+            db.rollback()
+            log.exception("running the due jobs of %s failed", user.id)
     rows = db.scalars(select(Notification).where(Notification.user_id == user.id)
                       .order_by(Notification.created_at.desc()).limit(50))
     return [{"id": n.id, "task_id": n.task_id, "kind": n.kind, "title": n.title, "body": n.body,

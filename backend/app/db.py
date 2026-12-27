@@ -216,7 +216,15 @@ def make_engine(url: str = config.DATABASE_URL):
         url = "postgresql+psycopg://" + url[len("postgres://"):]
     elif url.startswith("postgresql://") and "+psycopg" not in url:
         url = "postgresql+psycopg://" + url[len("postgresql://"):]
-    eng = create_engine(url, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {})
+    if url.startswith("sqlite"):
+        eng = create_engine(url, connect_args={"check_same_thread": False})
+    elif "+psycopg://" in url:
+        # A hosted PostgreSQL (Neon) drops idle connections and may sit behind a connection pooler: test each
+        # connection before use, replace it after five minutes, and don't rely on server-side prepared statements.
+        eng = create_engine(url, pool_pre_ping=True, pool_recycle=300,
+                            connect_args={"prepare_threshold": None, "connect_timeout": 15})
+    else:
+        eng = create_engine(url, pool_pre_ping=True)
     if url.startswith("sqlite"):
         @event.listens_for(eng, "connect")
         def _fk(conn, _):

@@ -2,8 +2,11 @@ import os
 import tempfile
 
 # Isolate tests from any real .env: no real credentials, throwaway DB.
+# TEST_DATABASE_URL runs the same tests on another database, for example a scratch PostgreSQL. Every test
+# drops and recreates all tables there, so never point it at a database that holds anything.
 _tmp = tempfile.mkdtemp()
-os.environ.update(DATABASE_URL=f"sqlite:///{_tmp}/test.db", SARVAM_API_KEY="", LLM_MODE="sarvam",
+os.environ.update(DATABASE_URL=os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{_tmp}/test.db",
+                  SARVAM_API_KEY="", LLM_MODE="sarvam",
                   VAPID_PUBLIC_KEY="", VAPID_PRIVATE_KEY="", TELEPHONY_MODE="simulated", PUBLIC_BASE_URL="")
 
 import pytest  # noqa: E402

@@ -19,7 +19,7 @@ Kuroko is for the phone call you keep putting off: the plumber, the clinic, the 
 | **Indian languages (10)** | Hindi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Punjabi and Odia, plus English. [What works in each](#languages) |
 | **Run it yourself** | [Setup](#setup) takes about five minutes and needs one Sarvam API key. In the app, **Try it now** needs no sign-up |
 | **Real phone calls** | Through Sarvam Voice Agents. One real call has been run end to end, in Gujarati. Without a phone line, every call is a clearly labelled rehearsal |
-| **Tests** | 146 automated tests, all offline |
+| **Tests** | 148 automated tests, all offline |
 
 **Contents:** [Sarvam products used](#sarvam-products-used) · [Languages](#languages) · [The app](#the-app) · [Setup](#setup) · [Try a call](#try-a-call-rehearsal) · [Architecture](#architecture) · [Testing](#testing) · [Status and known limitations](#status-and-known-limitations)
 
@@ -197,7 +197,7 @@ flowchart TB
 | **Task engine** | All decisions: validated state transitions, planning, contact resolution, the approval gate, the conversation loop, call outcomes, follow-ups, cancel and take-over | `backend/app/engine.py` |
 | **Reasoning adapter** | One `ask_json(system, user, schema)` call, backed by Sarvam 105B or a labelled mock. Output is schema-validated, with one repair round and then a loud failure. | `backend/app/llm.py` |
 | **Speech adapter** | Saaras, Bulbul and Mayura, a female and a male voice per language, with bounded retries | `backend/app/sarvam.py` |
-| **Worker** | A separate process that polls the DB every 5 s. It runs due jobs, re-plans tasks stuck in planning, delivers Web Push and purges expired data. | `backend/app/worker.py` |
+| **Worker** | A separate process that polls the DB every 5 s. It runs due jobs, re-plans tasks stuck in planning, delivers Web Push and purges expired data. A host that cannot run it gets the same pass from requests ([docs/hosting.md](docs/hosting.md)). | `backend/app/worker.py` |
 | **Database** | The single source of truth. Task state never lives only in model context. | `backend/app/db.py` |
 
 ### Model proposes, code decides
@@ -526,7 +526,7 @@ backend/                 FastAPI + SQLAlchemy (Python venv in backend/.venv)
   app/voice.py           real phone calls: Sarvam Voice Agents request, fetching the result, the signed result address
   app/check.py           live check of every Sarvam model (python -m app.check)
   app/config.py          settings from .env (server-side only)
-  tests/                 146 tests: engine, real calls, who may ring a real phone, insights, Sarvam adapters, 105B routing and schemas, API auth, voices
+  tests/                 148 tests: engine, real calls, who may ring a real phone, insights, Sarvam adapters, 105B routing and schemas, API auth, voices
 web/                     Vite + React + TypeScript PWA
   src/api.ts             platform-neutral client + types (reused by React Native later)
   src/web.ts             web-only: recorder, service worker, push
@@ -541,6 +541,7 @@ web/                     Vite + React + TypeScript PWA
   src/Insights.tsx       owner only: accounts, calls each day, funnel, languages, features used, real-call cost
   public/sw.js           service worker; public/manifest.webmanifest
 docs/real-calls.md       connecting a real phone line (Sarvam Voice Agents)
+docs/hosting.md          putting it on a public link (Vercel and Neon)
 ```
 
 ---
@@ -554,7 +555,8 @@ Copy `.env.example` to `.env` in the project root and fill it in. **Never commit
 | `SARVAM_API_KEY` | One key for Saaras, Bulbul, Mayura, Sarvam 105B and Sarvam Prism. Create it on [Indus](https://indus.sarvam.ai). |
 | `LLM_MODE` | `sarvam` (real models) · `mock` (labelled, offline, no key needed) |
 | `LLM_TIMEOUT` | Seconds allowed for each Sarvam 105B request (default 90) |
-| `DATABASE_URL` | `sqlite:///./agent.db` (dev) or `postgresql+psycopg://…` |
+| `DATABASE_URL` | `sqlite:///./agent.db` (dev) or a PostgreSQL address (`postgresql://…`) |
+| `SYNC_PLANNING`, `JOBS_ON_REQUEST`, `CRON_SECRET` | Only for a host with no always-on worker. See [docs/hosting.md](docs/hosting.md) |
 | `COOKIE_SECURE`, `SESSION_DAYS` | Set `COOKIE_SECURE=true` when serving over HTTPS |
 | `RETENTION_DAYS` | Purge terminal tasks and old notifications after this many days |
 | `MAX_CALL_ATTEMPTS`, `REDIAL_BACKOFF_SECONDS` | Bounded redials, e.g. `3` and `120,600` |
@@ -651,7 +653,7 @@ On a phone, the microphone and Web Push need HTTPS. Use `npm run build && npm ru
 ## Testing
 
 ```powershell
-cd backend; .venv\Scripts\python -m pytest -q     # 146 tests, offline (HTTP and models mocked)
+cd backend; .venv\Scripts\python -m pytest -q     # 148 tests, offline (HTTP and models mocked)
 ```
 
 These cover:
@@ -691,9 +693,9 @@ For a hands-free recording, choose **AI stand-in** before you tap **Call now**. 
 ## Status and known limitations
 
 - **Real calls:** built on Sarvam Voice Agents and tested with mocked HTTP and a local stand-in for Sarvam's phone service. One call placed by Kuroko to a real phone has been run end to end (in Gujarati: placed, answered, transcript fetched, report written); other languages, no-answer and failed calls have not been run on the real line yet. On a real call the conversation is not shown live, the screen learns that the call ended up to a minute after the hang-up, line times on the timeline are estimated, and a ringing call cannot be hung up from the app. See [docs/real-calls.md](docs/real-calls.md).
-- **Live link and demo video:** not published yet. Until then, [Setup](#setup) runs the whole app locally.
+- **Live link and demo video:** not published yet. Until then, [Setup](#setup) runs the whole app locally. [docs/hosting.md](docs/hosting.md) has the steps for a public link on Vercel and Neon; that deployment has not been run yet.
 - **Live Sarvam run:** rehearsal calls have been run end to end with a real key, and the automated tests mock HTTP. Speed and credit use have not been measured, and not every language has been run by hand. `python -m app.check` checks your key against every model.
 - **Sign-up:** an email address is not verified yet.
 - **Phone numbers:** only Indian numbers (10 digits, normalized to `+91…`).
-- **PostgreSQL:** the code is dialect-neutral, but only SQLite has been tested.
+- **PostgreSQL:** the test suite passes on PostgreSQL 16 and a full rehearsal call has been run on it, both on a local server. A hosted database (Neon) has not been tried yet.
 - **Native app:** not started. React Native comes after the web version is stable.

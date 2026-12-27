@@ -19,8 +19,12 @@ from .sarvam import ProviderError
 log = logging.getLogger("worker")
 
 
-def claim_due_jobs(db: DB) -> list[Job]:
-    due = db.scalars(select(Job.id).where(Job.status == "pending", Job.run_at <= now())).all()
+def claim_due_jobs(db: DB, user_id: str | None = None) -> list[Job]:
+    """The due jobs, claimed for this run. With user_id, only the jobs of that user's tasks."""
+    q = select(Job.id).where(Job.status == "pending", Job.run_at <= now())
+    if user_id:
+        q = q.where(Job.task_id.in_(select(Task.id).where(Task.user_id == user_id)))
+    due = db.scalars(q).all()
     claimed = []
     for job_id in due:
         # Atomic claim: only one worker can flip pending -> running.
@@ -54,8 +58,10 @@ def run_job(db: DB, job: Job):
         engine.check_live_call(db, task, user)
 
 
-def process_jobs(db: DB):
-    for job in claim_due_jobs(db):
+def process_jobs(db: DB, user_id: str | None = None) -> int:
+    """Run the due jobs (of one user, or of everyone). Returns how many were picked up."""
+    jobs = claim_due_jobs(db, user_id)
+    for job in jobs:
         try:
             run_job(db, job)
             db.commit()
@@ -72,6 +78,7 @@ def process_jobs(db: DB):
                 engine.notify(db, task, "needs_help", "Scheduled action failed", str(e)[:300])
             db.commit()
             log.warning("job %s failed: %s", job.id, e)
+    return len(jobs)
 
 
 def recover_stuck_planning(db: DB):
@@ -119,6 +126,17 @@ def purge_expired(db: DB):
     db.commit()
 
 
+def tick(db: DB, purge: bool = False) -> dict:
+    """One pass of everything the worker does. The loop in main() runs it every few seconds. A host with no
+    always-on process runs it from a scheduled request instead: POST /api/cron/tick."""
+    jobs = process_jobs(db)
+    recover_stuck_planning(db)
+    push_notifications(db)
+    if purge:
+        purge_expired(db)
+    return {"jobs": jobs}
+
+
 def gen_vapid():
     """Print a fresh VAPID key pair for .env (raw base64url, as browsers and pywebpush expect)."""
     import base64
@@ -141,11 +159,9 @@ def main():
     while True:
         with SessionLocal() as db:
             try:
-                process_jobs(db)
-                recover_stuck_planning(db)
-                push_notifications(db)
-                if time.time() - last_purge > 3600:
-                    purge_expired(db)
+                hourly = time.time() - last_purge > 3600
+                tick(db, purge=hourly)
+                if hourly:
                     last_purge = time.time()
             except Exception:
                 log.exception("worker loop error")  # keep running; state is in the DB

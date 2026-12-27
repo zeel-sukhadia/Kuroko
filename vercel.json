@@ -3,7 +3,13 @@
   "services": {
     "backend": {
       "root": "backend",
-      "framework": "fastapi"
+      "framework": "fastapi",
+      "entrypoint": "app.main:app",
+      "functions": {
+        "**/*.py": {
+          "maxDuration": 300
+        }
+      }
     },
     "web": {
       "root": "web",
@@ -22,6 +28,12 @@
       "destination": {
         "service": "web"
       }
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/tick",
+      "schedule": "30 21 * * *"
     }
   ]
 }
