@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Approval, Contact, FACT_LABEL, Grade, MarkKind, Me, Meta, Task, TaskState, Timeline, api } from "./api";
-import CallPanel, { Answerer, AnswererPicker, Bubble, DialPhase, aiCanAnswer, loadAnswerer, ringback, saveAnswerer, useSubtitles, wait } from "./Call";
-import { ErrorNotice, Icon, ListenButton, PhoneInput, StateTag, VoiceButton, fmtTime, initials, mmss, useAction } from "./ui";
+import { Approval, Contact, FACT_LABEL, Grade, MarkKind, Me, Meta, Task, TaskState, Timeline, api, isRealCall, RehearsalReason } from "./api";
+import CallPanel, { LiveCallPanel, Answerer, AnswererPicker, Bubble, DialPhase, aiCanAnswer, loadAnswerer, ringback, saveAnswerer, useSubtitles, wait } from "./Call";
+import { ErrorNotice, Icon, ListenButton, Petals, PhoneInput, StateTag, VoiceButton, fmtTime, initials, mmss, useAction } from "./ui";
 
-const STEPS = ["Plan", "Approval", "Call", "Report"];
+const STEPS = [["Plan", "計画"], ["Approval", "承認"], ["Call", "通話"], ["Report", "報告"]]; // each step and its kanji
 const STEP_OF: Record<TaskState, number> = {
   NEW: 0, PLANNING: 0, AWAITING_INPUT: 0, AWAITING_APPROVAL: 1, CALLING: 2, CLARIFYING: 2, VERIFYING: 2, WAITING_RETRY: 2,
   WAITING_FOLLOW_UP: 3, COMPLETED: 3, NEEDS_HUMAN_HELP: -1, FAILED: -1, CANCELLED: -1,
@@ -36,12 +36,22 @@ export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: M
   }, [id]);
   useEffect(() => { void load(); }, [load]);
 
-  const onCall = dial !== null || !!task?.active_call; // the call screen keeps itself up to date
+  const onCall = dial !== null || !!task?.active_call; // the rehearsal call screen keeps itself up to date
+  const realLine = isRealCall(task?.next_call?.mode); // decided per task: guests and used-up accounts rehearse
+  const liveCall = isRealCall(task?.active_call?.mode); // a real phone call: its result arrives on the server
   useEffect(() => {
-    if (!task || onCall || TERMINAL.includes(task.state)) return;
-    const t = setInterval(load, task.state === "PLANNING" || task.state === "NEW" ? 2000 : 10000);
+    if (!task || (onCall && !liveCall) || TERMINAL.includes(task.state)) return;
+    const t = setInterval(load, liveCall ? 3000 : task.state === "PLANNING" || task.state === "NEW" ? 2000 : 10000);
     return () => clearInterval(t);
-  }, [task?.state, onCall, load]);
+  }, [task?.state, onCall, liveCall, load]);
+  const wasLive = useRef(false);
+  useEffect(() => {
+    if (wasLive.current && !liveCall && task?.report) setJustEnded(true); // read the report aloud once
+    wasLive.current = liveCall;
+  }, [liveCall, task?.report]);
+
+  const hasReport = !!task?.report;
+  useEffect(() => { if (hasReport) api.usage("report", "opened"); }, [hasReport]);
 
   if (!task) return loadError ? <ErrorNotice error={loadError} /> : <p className="loading">Opening your call</p>;
 
@@ -56,6 +66,11 @@ export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: M
     const placed = api.decide(task.id, a.id, { decision: "approve" }); // Kuroko writes its opening line while it rings
     placed.catch(() => {}); // handled when awaited below
     try {
+      if (realLine) { // a real phone rings: no pretend ringing in the browser
+        const t = await placed;
+        if (alive.current) apply(t);
+        return;
+      }
       await wait(1100);
       if (!alive.current) return;
       setDial("ringing");
@@ -91,9 +106,10 @@ export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: M
       </header>
 
       <ol className="steps" aria-label="Progress">
-        {STEPS.map((s, i) => (
+        {STEPS.map(([s, kanji], i) => (
           <li key={s} className="step" aria-current={i === step ? "step" : undefined}
-            data-at={step < 0 ? "todo" : task.state === "COMPLETED" || i < step ? "done" : i === step ? "now" : "todo"}>{s}</li>
+            data-at={step < 0 ? "todo" : task.state === "COMPLETED" || i < step ? "done" : i === step ? "now" : "todo"}>
+            <span className="step-jp" lang="ja" aria-hidden>{kanji}</span>{s}</li>
         ))}
       </ol>
 
@@ -101,7 +117,10 @@ export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: M
 
       <div className="task-grid">
         <div className="stack">
-          {onCall ? (
+          {liveCall || (dial !== null && realLine) ? (
+            <LiveCallPanel task={task} meta={meta} busy={act.busy} onCancel={() => void doit(() => api.cancel(task.id))}
+              phase={!liveCall ? "placing" : task.active_call?.phase === "reading" ? "reading" : "calling"} />
+          ) : onCall ? (
             <CallPanel task={task} meta={meta} dial={dial} answerer={answerer} onAnswerer={pickAnswerer}
               onTask={apply} onEnded={() => setJustEnded(true)} />
           ) : (
@@ -114,7 +133,7 @@ export default function TaskView({ id, me, meta }: { id: string; me: Me; meta: M
               )}
               {task.state === "AWAITING_INPUT" && <InputsPanel task={task} me={me} meta={meta} busy={act.busy} onSubmit={(b) => doit(() => api.inputs(task.id, b))} />}
               {task.state === "AWAITING_APPROVAL" && pending && (
-                <ApprovalPanel approval={pending} who={who} me={me} meta={meta} busy={act.busy} answerer={answerer} onAnswerer={pickAnswerer}
+                <ApprovalPanel approval={pending} who={who} me={me} meta={meta} busy={act.busy} answerer={answerer} onAnswerer={pickAnswerer} real={realLine} why={task.next_call?.reason ?? null}
                   onCall={() => void placeCall(pending)}
                   onDecide={(b) => void doit(() => api.decide(task.id, pending.id, b))} />
               )}
@@ -252,7 +271,8 @@ function CallTimeline({ line, who }: { line: Timeline; who: string }) {
     <div className="timeline">
       <div>
         <h3 className="h3">How the call went</h3>
-        <p className="hint">Each stretch is one question and its reply. Pick a stretch, a line or a label to jump to that moment.</p>
+        <p className="hint">Each stretch is one question and its reply. Pick a stretch, a line or a label to jump to that moment.
+          {line.estimated && " Times inside the call are estimated from how much was said."}</p>
       </div>
       <div className="tl-track">
         <div className="tl-marks">
@@ -300,7 +320,8 @@ const CALL_ENDED: Record<string, string> = {
   busy: "Line busy", rejected: "Call declined", failed: "Couldn't connect",
 };
 
-/** What the call achieved, in numbers. Every figure is counted from the recorded call; nothing is estimated. */
+/** What the call achieved, in numbers. Every figure is counted from the recorded call. Only the position of
+ *  each line inside a real call is estimated (the bar says so). */
 function CallReport({ task, meta, autoPlay }: { task: Task; meta: Meta; autoPlay: boolean }) {
   useEffect(() => {
     if (!autoPlay || !meta.sarvam_ready || !task.result_summary) return;
@@ -332,10 +353,15 @@ function CallReport({ task, meta, autoPlay }: { task: Task; meta: Meta; autoPlay
   ];
   return (
     <section className="card report stack">
-      <div className="row between"><p className="kicker">Call report</p><span className="tag">Rehearsal call</span></div>
+      <div className="row between"><p className="kicker">Call report</p>
+        {isRealCall(r.mode) ? <span className="tag" data-real>Real call</span> : <span className="tag">Rehearsal call</span>}</div>
       {task.result_summary && (
         <>
-          <p className="report-text" lang={task.requester_language.slice(0, 2)}>{task.result_summary}</p>
+          <div className="report-body">
+            {task.state === "COMPLETED" && <span className="hanko" lang="ja" role="img" aria-label="Done" title="済: done">済</span>}
+            <p className="report-text" lang={task.requester_language.slice(0, 2)}>{task.result_summary}</p>
+          </div>
+          {autoPlay && task.state === "COMPLETED" && <Petals />}
           <ListenButton url={api.summaryAudioUrl(task.id)} enabled={meta.sarvam_ready} />
         </>
       )}
@@ -361,8 +387,9 @@ function CallReport({ task, meta, autoPlay }: { task: Task; meta: Meta; autoPlay
   );
 }
 
-function ApprovalPanel({ approval, who, me, meta, busy, answerer, onAnswerer, onCall, onDecide }: {
-  approval: Approval; who: string; me: Me; meta: Meta; busy: boolean; answerer: Answerer; onAnswerer: (a: Answerer) => void;
+function ApprovalPanel({ approval, who, me, meta, busy, answerer, onAnswerer, onCall, onDecide, real, why }: {
+  approval: Approval; who: string; me: Me; meta: Meta; busy: boolean; answerer: Answerer; onAnswerer: (a: Answerer) => void; real: boolean;
+  why: RehearsalReason;
   onCall: () => void; onDecide: (b: { decision: "reject" | "edit"; instruction?: string; contact_phone?: string }) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -391,10 +418,19 @@ function ApprovalPanel({ approval, who, me, meta, busy, answerer, onAnswerer, on
         </details>
       )}
 
-      <div className="rehearsal">
-        <span>Rehearsal: no real phone rings. {aiCanAnswer(meta) ? `Who answers as ${name}?` : `You answer as ${name}.`}</span>
-        {aiCanAnswer(meta) && <AnswererPicker who={name} value={answerer} onChange={onAnswerer} />}
-      </div>
+      {real ? (
+        <div className="rehearsal" data-real>
+          <span>This is a real call: {p.contact_name ? `${p.contact_name}'s phone` : "the phone"}{p.phone ? ` (${p.phone})` : ""} will ring.</span>
+        </div>
+      ) : (
+        <div className="rehearsal">
+          <span>Rehearsal: no real phone rings. {aiCanAnswer(meta) ? `Who answers as ${name}?` : `You answer as ${name}.`}</span>
+          {why === "guest" && <span>Real calls need an account. <a href="#/settings">Create one</a> and Kuroko rings the real phone.</span>}
+          {why === "limit" && <span>You have used your {me.real_calls?.limit ?? ""} real calls, so this one is a rehearsal.</span>}
+          {why === "daily" && <span>Today's real calls are used up for everyone, so this one is a rehearsal. Real calls open again tomorrow.</span>}
+          {aiCanAnswer(meta) && <AnswererPicker who={name} value={answerer} onChange={onAnswerer} />}
+        </div>
+      )}
 
       <div className="row">
         <button className="call-btn" disabled={busy} onClick={onCall}><span className="orb"><Icon name="phone" /></span>Call now</button>
@@ -506,6 +542,8 @@ function Transcript({ task, meta }: { task: Task; meta: Meta }) {
   }, [task.turns.length, callLang, task.requester_language, want]);
   if (!task.turns.length) return null;
   const who = task.contact.name || "Them";
+  // A real call's lines are a written record of what was said on the phone: there is no Kuroko audio to replay.
+  const real = new Set(task.calls.filter((c) => isRealCall(c.mode)).map((c) => c.id));
   let lastCall = "";
   return (
     <section className="card stack">
@@ -516,11 +554,14 @@ function Transcript({ task, meta }: { task: Task; meta: Meta }) {
           lastCall = t.call_id;
           return (
             <div key={t.id} style={{ display: "contents" }}>
-              {call && <p className="thread-note">Rehearsal call · {fmtTime(call.created_at)}</p>}
+              {call && <p className="thread-note">{isRealCall(call.mode)
+                ? `Phone call · ${fmtTime(call.created_at)} · Sarvam's transcript${
+                  task.turns.some((x) => x.call_id === call.id && x.language !== "en-IN") ? "" : ", in English"}`
+                : `Rehearsal call · ${fmtTime(call.created_at)}`}</p>}
               <Bubble side={t.speaker === "agent" ? "agent" : "them"} who={t.speaker === "agent" ? "Kuroko" : who}
                 tag={t.intent === "clarify" ? "asking again" : t.intent === "verify" ? "checking back" : undefined}
                 text={t.text} lang={(t.language || callLang).slice(0, 2)} sub={subs.get(t.text)} turn={t.id}>
-                {t.speaker === "agent" && <ListenButton url={api.turnAudioUrl(task.id, t.id)} enabled={meta.sarvam_ready} />}
+                {t.speaker === "agent" && !real.has(t.call_id) && <ListenButton url={api.turnAudioUrl(task.id, t.id)} enabled={meta.sarvam_ready} />}
               </Bubble>
             </div>
           );

@@ -163,6 +163,18 @@ class Event(Base):
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
 
 
+class UsageEvent(Base):
+    """One thing someone did in the app, for the owner's Insights page and for the real-call limits. It holds
+    the kind of action and small labels (a language, a call status), never what was said or who was called.
+    It outlives the task it came from, so the numbers survive the retention purge."""
+    __tablename__ = "usage_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    kind: Mapped[str] = mapped_column(String(40), index=True)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(TS, default=now, index=True)
+
+
 class Notification(Base):
     __tablename__ = "notifications"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)

@@ -1,8 +1,31 @@
-# Kuroko: a multilingual AI calling agent, built on Sarvam AI
+# Kuroko: an AI agent that makes your phone calls, in 10 Indian languages
 
-**You speak your language. Kuroko speaks theirs.** Built for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon), December 2026.
+> **Track: Stop Procrastinating (Resolution 05)** · [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon), December 2026
+>
+> The track asks for an agent that gets everyday tasks done for you. Kuroko is that agent for phone calls: it makes the day-to-day calls you keep putting off, and tells you the answer.
 
-**Why the name?** In Japanese theatre, a *kuroko* (黒子) is the stagehand dressed in black who makes the show work without being noticed. Kuroko does the same for your phone calls.
+**You speak your language. Kuroko speaks theirs.** Built on Sarvam AI.
+
+Kuroko is for the phone call you keep putting off: the plumber, the clinic, the supplier, the bus conductor who speaks another language. You say what you need. Kuroko makes the call, asks the questions, asks again when an answer is vague, and brings back the answer in your language.
+
+## At a glance
+
+| | |
+|---|---|
+| **What it does** | Takes a request by voice or text, plans the call, asks your approval, phones the person, and reports back what is confirmed and what is not |
+| **Problem it solves** | Everyday calls that don't get made, because of time, hesitation or a language gap. Kuroko is an agent that gets those everyday tasks done for you |
+| **Hackathon track** | Stop Procrastinating (Resolution 05) |
+| **Sarvam products (6)** | Sarvam 105B, Sarvam Prism, Saaras, Bulbul, Mayura and Sarvam Voice Agents. No other AI provider is used. [What each one does](#sarvam-products-used) |
+| **Indian languages (10)** | Hindi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Punjabi and Odia, plus English. [What works in each](#languages) |
+| **Run it yourself** | [Setup](#setup) takes about five minutes and needs one Sarvam API key. In the app, **Try it now** needs no sign-up |
+| **Real phone calls** | Through Sarvam Voice Agents. One real call has been run end to end, in Gujarati. Without a phone line, every call is a clearly labelled rehearsal |
+| **Tests** | 146 automated tests, all offline |
+
+**Contents:** [Sarvam products used](#sarvam-products-used) · [Languages](#languages) · [The app](#the-app) · [Setup](#setup) · [Try a call](#try-a-call-rehearsal) · [Architecture](#architecture) · [Testing](#testing) · [Status and known limitations](#status-and-known-limitations)
+
+**Why the name?** In Japanese theatre, a *kuroko* (黒子) is the stagehand dressed in black who makes the show work without being noticed. Kuroko does the same for your phone calls, and the app borrows its look from that stage: the three-coloured kabuki curtain, a red seal on a finished report.
+
+## How it works
 
 You tell Kuroko what you need, in your own language. It works out the goal and the facts it has to collect. It phones the right person and speaks their language. When an answer is vague or contradictory, it asks a follow-up. It reads the answers back to confirm them, then reports to you in your language and says clearly which facts are confirmed, which are estimates and which are still unanswered.
 
@@ -15,7 +38,11 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 | Get push notifications for answers, failures and follow-ups | Gets only questions that matter for the task, plus a short read-back |
 | Get the result in your language, with uncertainty stated, plus a call report: answers confirmed, how sure Kuroko is of each one, time on the call, attempts, read-back, language, and a timeline of the call you can tap to jump to any moment | Can refuse, stop, ask for a callback or opt out, and is never called again after opting out |
 
-> **Calls are rehearsals for now.** No phone line is connected yet, so no real phone rings. On the call screen the other person is played either by an AI stand-in (Sarvam 105B, speaking with a second Bulbul voice) or by you, typing or speaking their replies. Kuroko's side is the real engine. Every call screen is labelled "Rehearsal call", every call record is stored with `mode = "simulated"`, and nothing is ever presented as a real phone call.
+> **Rehearsal calls and real calls.** Without a phone line, a call is a rehearsal: no real phone rings. On the call screen the other person is played either by an AI stand-in (Sarvam 105B, speaking with a second Bulbul voice) or by you, typing or speaking their replies. Kuroko's side is the real engine. Every rehearsal is labelled "Rehearsal call", is stored with `mode = "simulated"`, and is never presented as a real phone call.
+>
+> **Who rings a real phone.** With a phone line set, a guest ("Try it now") still gets rehearsals. A signed-up account gets 3 tasks that ring a real phone, then rehearsals again; everyone together is capped at 20 real-call tasks in 24 hours. Calling the same person back does not use another one. The approval card says which kind of call is about to happen and why. See [docs/real-calls.md](docs/real-calls.md#who-may-ring-a-real-phone).
+>
+> With a phone line connected through **Sarvam Voice Agents**, the same approved call rings a real phone: Sarvam's voice agent holds the conversation with Kuroko's opening line and questions, and Kuroko reads the transcript, scores the answers with Sarvam Prism and writes the same report. Setup is in [docs/real-calls.md](docs/real-calls.md). This path is tested against a stand-in for Sarvam's phone service, and one call placed by Kuroko to a real phone has been run end to end (in Gujarati, on 27 December 2026).
 
 ## Sarvam products used
 
@@ -27,13 +54,51 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 | **Sarvam Prism** (`sarvam-prism`) | A second opinion on every answer: grades the other person's exact words as clear, approximate, vague or refused, with a calibrated confidence you see in the report. A vague answer is asked again, never passed on. Also re-checks the planner when it turns a request down | `backend/app/sarvam.py`: `decide`; `backend/app/engine.py`: `score_answers`, `refusal_looks_wrong` |
 | **Bulbul** (`bulbul:v3`) | Speaks Kuroko's lines and reads you the result, in 11 languages | `backend/app/sarvam.py`: `synthesize` |
 | **Mayura** (`mayura:v1`) | Detects the language the other person answers in, so the call switches to it; subtitles in your own language under every line | `backend/app/sarvam.py`: `identify_language`, `translate` |
+| **Sarvam Voice Agents** (Instant Outbound) | Places the real phone call once a phone number is connected, and sends back the outcome and transcript. Run on a real number once so far (a Gujarati call) | `backend/app/voice.py`; `backend/app/engine.py`: `_dial`, `live_result`, `review_live_call` |
 
-**Languages:** Hindi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Punjabi, Odia and English.
+**Sarvam is the whole pipeline, not one call.** A single task uses the products in this order:
 
-## Coming next
+1. **Saaras** turns your spoken request into text.
+2. **Sarvam 105B** works out the goal and the questions to ask. **Sarvam Prism** double-checks the plan when 105B turns a request down.
+3. You approve. **Bulbul** speaks Kuroko's opening line, or **Sarvam Voice Agents** rings the real phone.
+4. **Saaras** hears each reply and **Mayura** detects its language, so the call switches to it and you get subtitles in your own.
+5. **Sarvam 105B** judges each answer and **Sarvam Prism** grades the person's exact words. A vague answer is asked again.
+6. **Sarvam 105B** writes the report in your language and **Bulbul** reads it to you.
 
-- Real phone calls through Sarvam Voice Agents
-- A live run in every supported language
+## Languages
+
+Ten Indian languages and English work for both sides of the call. You pick your own language once. You never pick the other person's: Kuroko starts with its best guess and switches to whatever they answer in.
+
+| Language | Code | Speak or type your request (Saaras) | Kuroko's voice on the call (Bulbul) | Subtitles and report in it (Mayura, 105B) |
+|---|---|---|---|---|
+| हिन्दी Hindi | `hi-IN` | Yes | Yes | Yes |
+| ગુજરાતી Gujarati | `gu-IN` | Yes | Yes | Yes |
+| தமிழ் Tamil | `ta-IN` | Yes | Yes | Yes |
+| తెలుగు Telugu | `te-IN` | Yes | Yes | Yes |
+| ಕನ್ನಡ Kannada | `kn-IN` | Yes | Yes | Yes |
+| മലയാളം Malayalam | `ml-IN` | Yes | Yes | Yes |
+| मराठी Marathi | `mr-IN` | Yes | Yes | Yes |
+| বাংলা Bengali | `bn-IN` | Yes | Yes | Yes |
+| ਪੰਜਾਬੀ Punjabi | `pa-IN` | Yes | Yes | Yes |
+| ଓଡ଼ିଆ Odia | `od-IN` | Yes | Yes | Yes |
+| English | `en-IN` | Yes | Yes | Yes |
+
+All eleven go through the same code: the list and each language's voices are in `backend/app/sarvam.py` (`LANGUAGES`, `VOICES`). On a real phone line, only a Gujarati call has been run so far ([Status](#status-and-known-limitations)).
+
+## The app
+
+A phone-first web app (installable PWA) that also works on a desktop.
+
+- **Welcome:** "Try it now" opens the app with no sign-up. It says plainly what a guest gets (rehearsal calls) and what a free account gets (real calls).
+- **Your language:** one tap. The browser's language is chosen for you to start with.
+- **New call:** say or type the request, add a name and number. Three example requests are one tap away.
+- **Approval:** the questions Kuroko will ask, why it is asking you first, and whether the call is real or a rehearsal. Nothing is called before you say yes.
+- **Call screen:** ringing, then the conversation line by line with subtitles in your language, and a hang-up button.
+- **Call report:** the answer in your language (read aloud too), which questions were answered, how confident Sarvam Prism is, time on the call, attempts, read-back, language, and a timeline you can tap.
+- **Updates:** results, approvals needed and follow-ups, also sent as push notifications.
+- **Kuroko:** a 3D mascot you can tap, stroke and spin.
+- **Settings:** language, approval and redial preferences, quiet hours, real calls left.
+- **Insights** (owner only): accounts, calls each day, languages, features used and real-call cost. Counts only, never what was said.
 
 ---
 
@@ -68,7 +133,8 @@ flowchart TB
         ENG{{"engine.py · task engine<br/>state machine · approval gate · conversation loop"}}
         LLM["llm.py · reasoning adapter<br/>sarvam · mock"]
         SP["sarvam.py · speech + translation adapter"]
-        TEL["Simulated call adapter<br/>TELEPHONY_MODE = simulated"]
+        TEL["Rehearsal call<br/>(no phone line set)"]
+        VOICE["voice.py · real phone calls<br/>(phone line set)"]
     end
 
     WK["worker.py · background process<br/>jobs · re-planning · Web Push · retention"]
@@ -79,6 +145,7 @@ flowchart TB
     MAYURA["Sarvam Mayura v1<br/>translation"]
     S105["Sarvam 105B<br/>planning · judging · conversation"]
     PRISM["Sarvam Prism<br/>answer confidence"]
+    SVA["Sarvam Voice Agents<br/>rings the phone · holds the call"]
     PUSH["Browser push service<br/>(VAPID)"]
 
     U --> UI
@@ -88,6 +155,10 @@ flowchart TB
     MAIN --> ENG
     ENG --> LLM
     ENG --> TEL
+    ENG --> VOICE
+    VOICE -->|"POST …/outbounds"| SVA
+    VOICE -->|"GET …/attempts · …/transcripts"| SVA
+    SVA -.->|"optional push → /api/voice/result"| MAIN
     MAIN --> SP
     ENG <--> DB
     MAIN <--> DB
@@ -108,13 +179,13 @@ flowchart TB
     classDef vendor fill:#fef3c7,stroke:#d97706,color:#111
     classDef sim fill:#fde2e4,stroke:#d33,color:#111
     class UI,APIC,WEBTS,SW client
-    class MAIN,ENG,LLM,SP,WK host
+    class MAIN,ENG,LLM,SP,VOICE,WK host
     class DB store
-    class SAARAS,BULBUL,MAYURA,S105,PRISM,PUSH vendor
+    class SAARAS,BULBUL,MAYURA,S105,PRISM,SVA,PUSH vendor
     class TEL sim
 ```
 
-<sub>🟦 browser (PWA) · 🟩 this repo's backend processes · ⬜ database · 🟨 external AI and push services · 🟥 simulated, clearly labelled</sub>
+<sub>🟦 browser (PWA) · 🟩 this repo's backend processes · ⬜ database · 🟨 external AI, phone and push services · 🟥 simulated, clearly labelled</sub>
 
 | Component | What it does | Code |
 |---|---|---|
@@ -158,7 +229,7 @@ sequenceDiagram
     participant E as Task engine
     participant M as Reasoning model
     participant DB as Database
-    participant C as Simulated call
+    participant C as Rehearsal call
     actor P as Recipient (simulated)
 
     R->>API: POST /api/stt (voice) → text
@@ -198,6 +269,8 @@ sequenceDiagram
     E->>DB: COMPLETED or WAITING_FOLLOW_UP (+ follow_up_due job)
     E-->>R: "Result ready" notification
 ```
+
+This is a rehearsal call. With a phone line set, steps differ from `place_call` on: Kuroko sends its opening line and the open questions to Sarvam Voice Agents, Sarvam's agent holds the call, and Kuroko fetches the result from Sarvam when the call ends (Sarvam can also push it to `POST /api/voice/result/…`). Kuroko then reads the whole transcript once (`review_live_call`), scores it with Prism and finishes the same way. See [docs/real-calls.md](docs/real-calls.md).
 
 ---
 
@@ -443,24 +516,31 @@ Checked against [docs.sarvam.ai](https://docs.sarvam.ai) in December 2026. All c
 
 ```
 backend/                 FastAPI + SQLAlchemy (Python venv in backend/.venv)
-  app/main.py            HTTP API: auth, guest sessions, tasks, approvals, rehearsal calls, subtitles, speech, notifications, push
+  app/main.py            HTTP API: auth, guest sessions, tasks, approvals, rehearsal calls, real-call results, subtitles, speech, notifications, push
   app/engine.py          task engine: state machine, planning, approval gate, conversation loop, follow-ups
-  app/db.py              models: users, contacts, tasks, calls, turns, approvals, events, jobs, notifications
+  app/db.py              models: users, contacts, tasks, calls, turns, approvals, events, jobs, notifications, usage events
+  app/insights.py        the owner's numbers: accounts, calls, cost, languages, features used (counts only)
   app/worker.py          durable worker: follow-ups, redials, re-planning, Web Push, retention purge
   app/llm.py             Sarvam 105B client, strict schemas, MockLLM, health check
   app/sarvam.py          Saaras STT, Bulbul TTS, Mayura translation, languages, voices
+  app/voice.py           real phone calls: Sarvam Voice Agents request, fetching the result, the signed result address
   app/check.py           live check of every Sarvam model (python -m app.check)
   app/config.py          settings from .env (server-side only)
-  tests/                 97 tests: engine, Sarvam adapters, 105B routing and schemas, API auth, voices
+  tests/                 146 tests: engine, real calls, who may ring a real phone, insights, Sarvam adapters, 105B routing and schemas, API auth, voices
 web/                     Vite + React + TypeScript PWA
   src/api.ts             platform-neutral client + types (reused by React Native later)
   src/web.ts             web-only: recorder, service worker, push
   src/App.tsx            welcome ("Try it now" without sign-up), language choice, updates
   src/Home.tsx           voice/text task entry, task list
-  src/TaskView.tsx       plan, your OK, call report (answers confirmed, confidence, time, attempts, read-back, language, call timeline), facts, conversation
+  src/TaskView.tsx       plan, approval, call report (answers confirmed, confidence, time, attempts, read-back, language, call timeline), facts, conversation
   src/Call.tsx           phone-style call screen: ringing, live transcript, subtitles, hang-up
-  src/Settings.tsx       language, approval and redial preferences, quiet hours, service status
+  src/Mascot.tsx         the 3D Kuroko mascot
+  src/ui.tsx             shared pieces: logo, language picker, voice button, the opening curtain, petals
+  src/styles.css         the whole look: stage colours, kabuki curtain, kanji marks, seal, motion
+  src/Settings.tsx       language, approval and redial preferences, quiet hours, real calls left, guest sign-up, service status
+  src/Insights.tsx       owner only: accounts, calls each day, funnel, languages, features used, real-call cost
   public/sw.js           service worker; public/manifest.webmanifest
+docs/real-calls.md       connecting a real phone line (Sarvam Voice Agents)
 ```
 
 ---
@@ -479,35 +559,90 @@ Copy `.env.example` to `.env` in the project root and fill it in. **Never commit
 | `RETENTION_DAYS` | Purge terminal tasks and old notifications after this many days |
 | `MAX_CALL_ATTEMPTS`, `REDIAL_BACKOFF_SECONDS` | Bounded redials, e.g. `3` and `120,600` |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web Push. Generate them with `python -m app.worker --gen-vapid`. |
+| `SARVAM_VOICE_*`, `PUBLIC_BASE_URL` | Real phone calls through Sarvam Voice Agents. Leave them empty for rehearsal calls. Every value is explained in [docs/real-calls.md](docs/real-calls.md). |
+| `REAL_CALLS_PER_USER`, `REAL_CALLS_PER_DAY` | How many tasks of one account may ring a real phone (default `3`), and how many for everyone together in 24 hours (default `20`). Guests always rehearse. |
+| `OWNER_EMAILS` | Your sign-in email(s), comma-separated. The owner has no real-call limit and sees the Insights page. Sign-up does not verify an email yet, so create this account before you share the app. |
+| `VOICE_RATE_PER_MINUTE` | Rupees a minute, used only for the cost estimate on the Insights page (default `3.9`). |
 
 ---
 
-## Running
+## Setup
+
+About five minutes. You need:
+
+- **Python 3.11 or newer** (developed on 3.12) and **Node.js 18 or newer** (developed on 22)
+- **A Sarvam API key**, created on [Indus](https://indus.sarvam.ai). One key covers Saaras, Bulbul, Mayura, Sarvam 105B and Sarvam Prism. No key yet? Step 2 has an offline mode.
+
+Commands are shown for Windows PowerShell first, then macOS/Linux.
+
+**1. Get the code and install both halves**
 
 ```powershell
-copy .env.example .env                      # put your Sarvam key in SARVAM_API_KEY
+git clone https://github.com/zeel-sukhadia/Kuroko.git
+cd Kuroko
+copy .env.example .env
 cd backend
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 cd ..\web
 npm install
+cd ..
 ```
 
-Check that your key works with every Sarvam model (this spends a few credits):
+```bash
+git clone https://github.com/zeel-sukhadia/Kuroko.git
+cd Kuroko
+cp .env.example .env
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cd ../web
+npm install
+cd ..
+```
+
+**2. Add your key**
+
+Open `.env` (in the project root) and set `SARVAM_API_KEY=` to your key. Nothing else is required: the database is a local SQLite file that creates itself.
+
+No key yet? Set `LLM_MODE=mock` in `.env` instead. You can click through the whole flow offline, with canned replies and no voice.
+
+**3. Check the key (optional, spends a few credits)**
 
 ```powershell
 cd backend; .venv\Scripts\python -m app.check
 ```
 
-No key yet? Set `LLM_MODE=mock` in `.env` to click through the whole flow offline, without voice.
+```bash
+cd backend && .venv/bin/python -m app.check
+```
 
-Run three processes:
+It calls every Sarvam model once and prints the result for each.
+
+**4. Start it: three terminals, each from the project root**
 
 ```powershell
-cd backend; .venv\Scripts\uvicorn app.main:app --port 8000     # API
-cd backend; .venv\Scripts\python -m app.worker                 # scheduler / push / retention
-cd web; npm run dev                                             # http://localhost:5173 (proxies /api)
+cd backend; .venv\Scripts\uvicorn app.main:app --port 8000     # 1: the API
+cd backend; .venv\Scripts\python -m app.worker                 # 2: follow-ups, redials, push notifications
+cd web; npm run dev                                             # 3: the app
 ```
+
+```bash
+cd backend && .venv/bin/uvicorn app.main:app --port 8000       # 1: the API
+cd backend && .venv/bin/python -m app.worker                   # 2: follow-ups, redials, push notifications
+cd web && npm run dev                                          # 3: the app
+```
+
+**5. Open it**
+
+Go to <http://localhost:5173>, tap **Try it now**, pick your language, and follow [Try a call](#try-a-call-rehearsal). Calls are rehearsals until a phone line is connected.
+
+**Optional extras**
+
+- **Real phone calls:** follow [docs/real-calls.md](docs/real-calls.md) (Sarvam Voice Agents, a rented number, six more values in `.env`).
+- **The Insights page:** put your sign-in email in `OWNER_EMAILS`, then create an account with that email.
+- **Push notifications:** generate keys with `python -m app.worker --gen-vapid` and put them in `.env`.
+- Every setting is listed under [Configuration](#configuration).
 
 On a phone, the microphone and Web Push need HTTPS. Use `npm run build && npm run preview` behind an HTTPS tunnel, and set `COOKIE_SECURE=true`. On iOS, Web Push works only for an installed PWA (iOS 16.4+).
 
@@ -516,7 +651,7 @@ On a phone, the microphone and Web Push need HTTPS. Use `npm run build && npm ru
 ## Testing
 
 ```powershell
-cd backend; .venv\Scripts\python -m pytest -q     # 97 tests, offline (HTTP and models mocked)
+cd backend; .venv\Scripts\python -m pytest -q     # 146 tests, offline (HTTP and models mocked)
 ```
 
 These cover:
@@ -535,11 +670,12 @@ These cover:
 - opt-out, stop and commitment requests
 - cancel and take-over
 - per-user authorization
+- real calls: the request sent to Sarvam, fetching the result, the signed result address, reading a transcript, no answer, timeouts, cancel
 - Sarvam request formats, error messages, retries and strict schemas
 
 ---
 
-## Demo script (rehearsal call)
+## Try a call (rehearsal)
 
 1. Tap **Try it now** (no sign-up), choose your language (e.g. Gujarati), and keep "Ask me before every call" on.
 2. Speak or type: *"Call the conductor on +91 98765 43210 and ask when bus 21G reaches Guindy."* You never pick the other person's language: Kuroko starts with its best guess and switches to whatever language they answer in.
@@ -554,8 +690,10 @@ For a hands-free recording, choose **AI stand-in** before you tap **Call now**. 
 
 ## Status and known limitations
 
-- **Real telephony:** not connected yet. The plan is Sarvam Voice Agents for outbound calls, wired to `place_call` and `call_outcome`. That needs a phone number, and checks on calling and consent rules.
-- **Live Sarvam run:** the request formats follow Sarvam's documentation and are tested with mocked HTTP. The full flow hasn't been run with a real key yet, so speed, quality and credit use still need measuring. `python -m app.check` is the first step.
+- **Real calls:** built on Sarvam Voice Agents and tested with mocked HTTP and a local stand-in for Sarvam's phone service. One call placed by Kuroko to a real phone has been run end to end (in Gujarati: placed, answered, transcript fetched, report written); other languages, no-answer and failed calls have not been run on the real line yet. On a real call the conversation is not shown live, the screen learns that the call ended up to a minute after the hang-up, line times on the timeline are estimated, and a ringing call cannot be hung up from the app. See [docs/real-calls.md](docs/real-calls.md).
+- **Live link and demo video:** not published yet. Until then, [Setup](#setup) runs the whole app locally.
+- **Live Sarvam run:** rehearsal calls have been run end to end with a real key, and the automated tests mock HTTP. Speed and credit use have not been measured, and not every language has been run by hand. `python -m app.check` checks your key against every model.
+- **Sign-up:** an email address is not verified yet.
 - **Phone numbers:** only Indian numbers (10 digits, normalized to `+91…`).
 - **PostgreSQL:** the code is dialect-neutral, but only SQLite has been tested.
 - **Native app:** not started. React Native comes after the web version is stable.

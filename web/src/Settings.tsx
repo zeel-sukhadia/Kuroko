@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Contact, Me, Meta, api } from "./api";
+import { Contact, Me, Meta, api, isRealCall } from "./api";
+import type { FormEvent } from "react";
 import { ErrorNotice, Icon, LanguageGrid, PhoneInput, Toggle, useAction } from "./ui";
 import { enablePush, pushSupported } from "./web";
 
@@ -9,10 +10,12 @@ export default function Settings({ me, meta, onChange }: { me: Me; meta: Meta; o
   const { busy, error, run } = useAction();
   const save = (p: Partial<Me>) => run(async () => onChange(await api.updateMe(p)));
   const quiet = me.quiet_start_hour !== null && me.quiet_end_hour !== null;
+  useEffect(() => { api.me().then(onChange).catch(() => {}); }, []); // a fresh count of real calls used
 
   return (
     <>
       <section className="lead">
+        <p className="jp" lang="ja" aria-hidden>設定</p>
         <h1 className="h1">Settings</h1>
         {me.guest && <p className="muted">You're trying Kuroko as a guest. Your calls stay on this device until you leave.</p>}
       </section>
@@ -53,6 +56,8 @@ export default function Settings({ me, meta, onChange }: { me: Me; meta: Meta; o
           <p className="hint">Kuroko always asks first for new numbers, payments, bookings and personal details.</p>
         </section>
 
+        <RealCallsCard me={me} onChange={onChange} />
+
         <Contacts meta={meta} />
 
         <div className="stack">
@@ -60,10 +65,59 @@ export default function Settings({ me, meta, onChange }: { me: Me; meta: Meta; o
           <About meta={meta} />
           <button className="btn" onClick={() => void api.logout().then(() => location.reload())}>
             {me.guest ? "Leave guest session" : "Sign out"}</button>
-          {me.guest && <p className="hint">Leaving removes your access to these calls. Create an account from the welcome screen to keep future ones.</p>}
+          {me.guest && <p className="hint">Leaving removes your access to these calls. Create an account above to keep them.</p>}
         </div>
       </div>
     </>
+  );
+}
+
+/** Who rings a real phone: guests rehearse, an account gets a few real calls, the owner has no limit. */
+function RealCallsCard({ me, onChange }: { me: Me; onChange: (m: Me) => void }) {
+  const { busy, error, run } = useAction();
+  const [name, setName] = useState(me.display_name);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const calls = me.real_calls;
+  if (!calls || calls.reason === "off") return null; // no phone line: every call is a rehearsal, nothing to explain
+  const left = calls.limit === null ? null : Math.max(0, calls.limit - calls.used);
+  const submit = (e: FormEvent) => { e.preventDefault(); void run(async () => onChange(await api.upgrade(email, password, name))); };
+  return (
+    <section className="card stack">
+      <h2 className="h3">Real calls</h2>
+      {me.guest ? (
+        <>
+          <p className="muted small">As a guest your calls are rehearsals: no real phone rings. Create an account and Kuroko calls the real number. You keep everything you did here.</p>
+          <form className="stack" onSubmit={submit}>
+            <label className="field"><span>Your name</span>
+              <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} autoComplete="name" /></label>
+            <label className="field"><span>Email</span>
+              <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required /></label>
+            <label className="field"><span>Password (8 or more characters)</span>
+              <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8}
+                autoComplete="new-password" required /></label>
+            <div className="row"><button className="btn btn-primary" disabled={busy}>{busy ? "Creating…" : "Create account"}</button></div>
+            <ErrorNotice error={error} />
+          </form>
+        </>
+      ) : me.owner ? (
+        <>
+          <p className="muted small">You own this Kuroko: your calls ring the real phone with no limit. {calls.used} real {calls.used === 1 ? "call" : "calls"} so far.</p>
+          <div className="row"><a className="btn btn-sm" href="#/insights">Open Insights</a></div>
+        </>
+      ) : (
+        <>
+          <ul className="kv">
+            <li><span>Real calls used</span><span>{calls.used} of {calls.limit}</span></li>
+          </ul>
+          <p className="muted small">
+            {calls.reason === "daily" ? "Today's real calls are used up for everyone. Until tomorrow, new calls are rehearsals."
+              : left ? `Your next ${left === 1 ? "task rings" : `${left} tasks ring`} the real phone. After that, calls are rehearsals. Calling the same person back does not use another one.`
+              : "You have used your real calls. New calls are rehearsals: no real phone rings."}
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -101,8 +155,9 @@ function About({ meta }: { meta: Meta }) {
         <li><span>Speaking · Bulbul</span><span>{on}</span></li>
         <li><span>Subtitles · Mayura</span><span>{on}</span></li>
         <li><span>Thinking · Sarvam 105B</span><span>{meta.llm_mode === "mock" ? "Offline practice replies" : on}</span></li>
-        <li><span>Phone line</span><span>Rehearsal calls for now</span></li>
+        <li><span>Phone line</span><span>{isRealCall(meta.telephony_mode) ? "Real calls · Sarvam Voice Agents" : "Rehearsal calls for now"}</span></li>
       </ul>
+      <p className="hint">Kuroko counts which features are used, to improve the app. The counts do not include what was said on a call or the number called.</p>
       <div className="row">
         <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(async () => {
           try {

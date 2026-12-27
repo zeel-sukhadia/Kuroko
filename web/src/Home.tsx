@@ -29,6 +29,7 @@ export default function Home({ me, meta }: { me: Me; meta: Meta }) {
   return (
     <>
       <section className="lead">
+        <p className="jp" lang="ja" aria-hidden>通話</p>
         <h1 className="h1">What call are you putting off?</h1>
         <p className="muted">Tell Kuroko in {meta.languages[me.language!] ?? "your language"}. It makes the call and reports back to you.</p>
       </section>

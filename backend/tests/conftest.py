@@ -4,7 +4,7 @@ import tempfile
 # Isolate tests from any real .env: no real credentials, throwaway DB.
 _tmp = tempfile.mkdtemp()
 os.environ.update(DATABASE_URL=f"sqlite:///{_tmp}/test.db", SARVAM_API_KEY="", LLM_MODE="sarvam",
-                  VAPID_PUBLIC_KEY="", VAPID_PRIVATE_KEY="")
+                  VAPID_PUBLIC_KEY="", VAPID_PRIVATE_KEY="", TELEPHONY_MODE="simulated", PUBLIC_BASE_URL="")
 
 import pytest  # noqa: E402
 
@@ -24,6 +24,7 @@ class FakeLLM:
             "recipient_language": "ta-IN",
         }
         self.analyses: list[dict] = []
+        self.reviews: list[dict] = []   # CallReview of a whole real call, read from its transcript
         self.composed: list[dict] = []  # (language, instruction) of each agent utterance
         self.summaries: list[str] = []
         self.fail_next = 0
@@ -36,6 +37,10 @@ class FakeLLM:
             return engine.Plan.model_validate(self.plan)
         if schema is engine.Analysis:
             return engine.Analysis.model_validate(self.analyses.pop(0))
+        if issubclass(schema, engine.CallReview):
+            import json
+            self.reviewed = json.loads(user)
+            return schema.model_validate(self.reviews.pop(0))
         if schema is engine.Utterance:
             import json
             instruction = json.loads(user)["instruction"]

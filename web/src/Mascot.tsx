@@ -216,6 +216,7 @@ export default function Mascot({ me }: { me: Me }) {
   function move(m: Action) {
     if (game) return;
     kuroko.current?.play(m);
+    api.usage("mascot", m);
     if (m === "wave") hello(me.language ?? undefined);
     if (m === "bow") speak("At your service.");
     earn();
@@ -224,6 +225,7 @@ export default function Mascot({ me }: { me: Me }) {
   return (
     <>
       <section className="lead">
+        <p className="jp" lang="ja" aria-hidden>黒子</p>
         <h1 className="h1">Kuroko</h1>
         <p className="muted">Your helper, off duty. Tap it, stroke its head, or drag to spin it around.</p>
       </section>

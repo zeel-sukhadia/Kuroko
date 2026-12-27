@@ -728,3 +728,16 @@ def test_a_skip_prism_does_not_agree_with_is_dropped_and_the_question_is_asked(d
     info = {i["key"]: i for i in task.required_info}
     assert info["free_times"]["status"] == "unknown"
     assert task.state == "CALLING" and "Ask for: which times are free tomorrow" in last_move(fake)
+
+
+def test_the_goal_line_is_put_in_the_requesters_language(db, user, fake, monkeypatch):
+    """The planner sometimes writes the one-line goal in the language of the person being called. It is shown
+    to the requester on every screen, so it goes through the same check as the on-screen questions."""
+    monkeypatch.setattr(engine, "_own_language", lambda text, language: f"<{language}> {text}" if text else None)
+    task = make_task(db, user)
+    plan(db, task, user)
+    assert task.checkpoint["goal_for_requester"].startswith(f"<{task.requester_language}> ")
+    monkeypatch.setattr(engine, "_own_language", lambda text, language: None)  # it could not be translated
+    other = make_task(db, user)
+    plan(db, other, user)
+    assert other.checkpoint["goal_for_requester"] == other.original_request  # then: what they typed themselves
