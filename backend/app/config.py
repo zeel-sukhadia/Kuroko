@@ -15,6 +15,11 @@ DATABASE_URL = _env("DATABASE_URL", "sqlite:///./agent.db")
 SESSION_DAYS = int(_env("SESSION_DAYS", "14"))
 COOKIE_SECURE = _env("COOKIE_SECURE", "true" if os.environ.get("VERCEL") else "false").lower() == "true"
 SYNC_PLANNING = _env("SYNC_PLANNING", "true" if os.environ.get("VERCEL") else "false").lower() == "true"
+# A host with no always-on worker process (Vercel): a user's due redials, follow-ups and call checks run when
+# their app asks for updates, and a scheduled request to /api/cron/tick, signed with CRON_SECRET, does one full
+# pass of the worker (push notifications and clean-up included).
+JOBS_ON_REQUEST = _env("JOBS_ON_REQUEST", "true" if os.environ.get("VERCEL") else "false").lower() == "true"
+CRON_SECRET = _env("CRON_SECRET")
 RETENTION_DAYS = int(_env("RETENTION_DAYS", "30"))
 MAX_CALL_ATTEMPTS = int(_env("MAX_CALL_ATTEMPTS", "3"))
 REDIAL_BACKOFF_SECONDS = [int(s) for s in _env("REDIAL_BACKOFF_SECONDS", "120,600").split(",")]
