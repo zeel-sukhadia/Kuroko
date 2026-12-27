@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, Me, Meta, Notice, api } from "./api";
 import Home from "./Home";
+import Mascot from "./Mascot";
 import Settings from "./Settings";
 import TaskView from "./TaskView";
 import { ErrorNotice, Icon, LanguageGrid, Logo, fmtTime, useAction } from "./ui";
@@ -54,6 +55,7 @@ export default function App() {
   if (route.startsWith("/task/")) page = <TaskView key={route} id={route.slice(6)} me={me} meta={meta} />;
   else if (route === "/updates" || route === "/inbox") page = <Updates onRead={() => setUnread(0)} />;
   else if (route === "/settings") page = <Settings me={me} meta={meta} onChange={setMe} />;
+  else if (route === "/kuroko") page = <Mascot key={me.id} me={me} />;
   else page = <Home me={me} meta={meta} />;
 
   return (
@@ -87,6 +89,7 @@ function Nav({ route, unread }: { route: string; unread: number }) {
         <Icon name="bell" /><span>Updates</span>
         {unread > 0 && <b className="count" aria-label={`${unread} unread`}>{unread}</b>}
       </a>
+      <a href="#/kuroko" aria-current={cur(route === "/kuroko")}><Icon name="buddy" /><span>Kuroko</span></a>
       <a href="#/settings" aria-current={cur(route === "/settings")}><Icon name="sliders" /><span>Settings</span></a>
     </nav>
   );
@@ -101,7 +104,7 @@ function Welcome({ onDone }: { onDone: (m: Me) => void }) {
         <Logo size={128} hero />
         <p className="kicker">Your calls, made for you</p>
         <h1 className="display">You speak your language.<br />Kuroko speaks theirs.</h1>
-        <p className="lede">Tell Kuroko who to call and what you need. It makes the call in their language, asks again when an answer is vague, and reports back to you in yours.</p>
+        <p className="lede">Kuroko is an AI assistant that makes phone calls for you. It talks to the other person in their language and tells you the answer in yours.</p>
         <div className="row center">
           <button className="btn btn-primary btn-lg" disabled={guest.busy}
             onClick={() => void guest.run(async () => onDone(await api.guest()))}>
@@ -119,14 +122,14 @@ function Welcome({ onDone }: { onDone: (m: Me) => void }) {
         <article className="card how-step"><b>1</b><h2 className="h3">Tell Kuroko</h2>
           <p className="muted">Say or type what you need, in your own language.</p></article>
         <article className="card how-step"><b>2</b><h2 className="h3">Kuroko makes the call</h2>
-          <p className="muted">It speaks their language, and asks again if the answer is vague.</p></article>
+          <p className="muted">It speaks their language and keeps asking until the answer is clear.</p></article>
         <article className="card how-step"><b>3</b><h2 className="h3">You get the answer</h2>
           <p className="muted">A short report in your language: what's confirmed, and what isn't.</p></article>
       </section>
 
       <section className="card story">
         <p className="kicker">Why “Kuroko”?</p>
-        <p>In Japanese theatre, a <i lang="ja-Latn">kuroko</i> (<span lang="ja">黒子</span>) is the stagehand dressed in black who makes the show work without being noticed. You stay on stage. Kuroko handles the call.</p>
+        <p><i lang="ja-Latn">Kuroko</i> (<span lang="ja">黒子</span>) is the Japanese word for a helper who works behind the scenes. This app is that helper for your phone calls: it makes the call, asks your questions, and brings you the answer.</p>
       </section>
 
       <ul className="trust">
@@ -134,7 +137,7 @@ function Welcome({ onDone }: { onDone: (m: Me) => void }) {
         <li><Icon name="check" size={16} /> Asks you before it calls</li>
         <li><Icon name="check" size={16} /> Stops if the other person asks</li>
       </ul>
-      <p className="credit">Built with Sarvam AI: Saaras, Sarvam 105B, Bulbul and Mayura.</p>
+      <p className="credit">Built with Sarvam AI: Saaras, Sarvam 105B, Sarvam Prism, Bulbul and Mayura.</p>
     </>
   );
 }

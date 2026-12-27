@@ -36,7 +36,7 @@ TRANSITIONS = {
     "NEEDS_HUMAN_HELP": {"PLANNING", "COMPLETED", "FAILED", "CANCELLED"},
     "COMPLETED": set(), "FAILED": set(), "CANCELLED": set(),
 }
-RESOLVED = {"confirmed", "estimate", "refused", "unanswered"}
+RESOLVED = {"confirmed", "estimate", "refused", "unanswered", "skipped"}  # skipped: another answer made it pointless
 RISK_FLAGS = {"financial", "booking_change", "contractual", "sensitive_personal_info"}
 
 
@@ -69,6 +69,7 @@ def notify(db: DB, task: Task, kind: str, title: str, body: str):
 class InfoItem(BaseModel):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,40}$")
     description: str = Field(min_length=3, max_length=300)
+    question: str | None = Field(default=None, max_length=240)  # the same item as the requester would ask it
 
 
 class Plan(BaseModel):
@@ -97,7 +98,7 @@ class Plan(BaseModel):
 
 class Update(BaseModel):
     key: str
-    status: Literal["confirmed", "estimate", "uncertain", "refused"]
+    status: Literal["confirmed", "estimate", "uncertain", "refused", "skipped"]
     value: str | None = None
     evidence: str | None = None
     contradicts_previous: bool = False
@@ -196,6 +197,11 @@ def _supersede_pending(task: Task):
             a.status = "superseded"
 
 
+def not_applicable(value) -> bool:
+    """An item another answer made pointless: it is settled, but there is nothing to grade or read back."""
+    return str(value or "").strip().lower() in {"not applicable", "n/a", "na"}
+
+
 def active_call(task: Task) -> CallAttempt | None:
     return next((c for c in task.calls if c.status == "in_progress"), None)
 
@@ -205,9 +211,13 @@ def active_call(task: Task) -> CallAttempt | None:
 PLAN_SYSTEM = """You plan phone calls for an AI calling assistant. A requester describes something they need
 from one person; the assistant will phone that person. Return ONLY a JSON object with keys:
 feasible (bool), infeasible_reason (string|null, in the requester language), goal (one English sentence:
-the intended outcome), goal_for_requester (same, in the requester language), required_information (1-6
-items {"key": snake_case, "description": exactly what must be learned, in at most 10 plain words, specific
-enough to judge whether an answer suffices, e.g. "approximate minutes until arrival"}), context_for_call (English: only the facts
+the intended outcome), goal_for_requester (same, in the requester language), required_information (the
+questions the assistant will put to the person being called, in the order a person would ask them; 1-5 items
+{"key": snake_case name of the fact, "description": English, exactly what must be learned, in at most 10 plain
+words, specific enough to judge whether an answer suffices, e.g. "approximate minutes until arrival",
+"question": the same fact as one short direct question, meaning exactly what the description means, written
+in the requester language (requester_language in the input, even when the person being called speaks another
+language) and worded the way the requester would ask it; never start it with "Whether"}), context_for_call (English: only the facts
 from the request the recipient needs, e.g. references, locations), missing_inputs (questions in the
 requester language, ONLY for information essential to make the call that is absent; never ask for the
 phone number; usually []), recipient_language (one of %s: the language the person being called most
@@ -216,12 +226,78 @@ there is no clue; never ask the requester for it),
 contact_name (string|null, only if stated), contact_phone (string|null, only if stated), risk_flags
 (subset of ["financial","booking_change","contractual","sensitive_personal_info"] if the call may involve
 paying, booking changes, agreements, or sharing/requesting sensitive personal data).
-Understand the intended outcome; do not translate the request literally. feasible is almost always true:
+Understand the intended outcome; do not translate the request literally.
+Choosing the questions: first what the requester asked, each point as its own item, in their order. Then add
+the one or two follow-up questions a sensible person would ask in the same call, so that the answer can be
+acted on without calling again. Example, for "ask the clinic if any slot is free tomorrow":
+[{"key": "slot_free_tomorrow", "description": "whether any appointment slot is free tomorrow", "question":
+"Is any slot free tomorrow?"}, {"key": "free_slot_times", "description": "which times are free tomorrow",
+"question": "Which times are free?"}, {"key": "how_to_book", "description": "how to book one of the free slots",
+"question": "How do I book one?"}]. In the same way: asked if something is ready -> by when it can be
+collected; asked when a worker can come -> roughly what it will cost; asked if an item is in stock -> its
+price; asked if something has arrived -> when it is expected, if it has not.
+At most two follow-ups, and none when nothing useful is left to ask. Every item must be something the
+person being called can answer, and a follow-up must serve this exact request. Never add: an unrelated
+topic; a question the request already answers; the same thing asked twice ("when can you come" and "what is
+the earliest you can come" are one item); or a question about what the requester meant or about something
+only the requester knows ("which stop do you mean", which order, their own details). The person being called
+is never asked to explain the request.
+The assistant only asks: do not plan to book, pay or agree to anything unless the requester asked for that.
+feasible is almost always true:
 asking one person several questions in one call is normal, even on different topics (make each one its own
-required_information item, at most 6). Set feasible=false ONLY if talking to that person on the phone cannot
+required_information item, at most 5). Set feasible=false ONLY if talking to that person on the phone cannot
 achieve it at all, or it is deceptive, harassing or illegal. The app stores the phone number itself and asks
 the requester for it when needed: a phone number that is not in the request is never a reason for
 feasible=false and never a missing input. requester_notes are the requester's later instructions; follow them."""
+
+
+def _own_language(question: str | None, language: str) -> str | None:
+    """The planner's on-screen question, in the requester's language. It sometimes writes it in the language of
+    the person being called; then Mayura translates it, and if that fails the plain description is shown."""
+    question = (question or "").strip()
+    if not question or config.LLM_MODE == "mock":
+        return question or None
+    indic = bool(re.search(r"[\u0900-\u0d7f]", question))
+    if indic == (language != "en-IN"):
+        return question
+    try:
+        return sarvam.translate(question, language).strip() or None
+    except ProviderError:
+        return None
+
+
+QUESTION_CHECK = {
+    "useful": "A sensible thing to ask the person being called, for this request",
+    "repeat": "Asks the same thing as an earlier question in the list",
+    "misdirected": "Asks what the requester meant, or about something only the requester knows",
+    "unrelated": "Not about this request",
+}
+QUESTION_KEEP = 0.7  # what the requester asked for scores about 0.85 and up; repeats and misfires about 0.5
+
+
+def weak_questions(task: Task, items: list[InfoItem]) -> set[str]:
+    """Keys of planned questions that Sarvam Prism is sure add nothing: a repeat, one aimed at the requester
+    instead of the person being called, or off the topic. The first question is what was asked and always stays."""
+    if config.LLM_MODE == "mock" or len(items) < 2:
+        return set()
+    listed = [f"{n}. {i.description}" for n, i in enumerate(items, 1)]
+    try:
+        a = sarvam.decide(
+            {"request": task.original_request, "requester_notes": task.context_notes,
+             "questions_for_the_person_being_called": listed},
+            {i.key: {"type": "choice", "criteria": QUESTION_CHECK,
+                     "instructions": f"Judge question {n} only: \"{i.description}\". Anything the request or the "
+                                     "requester_notes ask for is useful. A natural follow-up that helps the requester "
+                                     "act on the answer is useful too."}
+             for n, i in enumerate(items[1:], 2)})
+    except ProviderError:
+        return set()  # no second opinion: the plan stands as written
+    weak = set()
+    for i in items[1:]:
+        p = (a.get(i.key) or {}).get("probabilities") or {}
+        if p and p.get("useful", 1.0) < QUESTION_KEEP:
+            weak.add(i.key)
+    return weak
 
 
 def refusal_looks_wrong(task: Task) -> bool:
@@ -278,13 +354,20 @@ def run_planning(db: DB, task: Task, user: User):
         notify(db, task, "needs_help", "Task needs your help", task.status_detail)
         return
 
+    settled = {i["key"] for i in task.required_info if i["status"] in RESOLVED}
+    weak = weak_questions(task, plan.required_information) - settled
+    if weak:
+        log(db, task, "agent", "questions_dropped", keys=sorted(weak))
+        plan.required_information = [i for i in plan.required_information if i.key not in weak]
+    for i in plan.required_information:
+        i.question = _own_language(i.question, task.requester_language)
     task.goal = plan.goal
     task.checkpoint = {**task.checkpoint, "goal_for_requester": plan.goal_for_requester,
                        "context_for_call": plan.context_for_call}
     old = {i["key"]: i for i in task.required_info}
     task.required_info = [  # keep facts already gathered for unchanged keys (no re-asking)
         old[i.key] if i.key in old and old[i.key]["status"] in RESOLVED else
-        {"key": i.key, "description": i.description, "status": "unknown", "value": None,
+        {"key": i.key, "description": i.description, "question": i.question, "status": "unknown", "value": None,
          "evidence": None, "clarifications": 0}
         for i in plan.required_information]
     task.risk_flags = plan.risk_flags
@@ -371,6 +454,7 @@ def call_payload(task: Task) -> dict:
         "action": "place_call", "phone": task.contact_phone, "contact_name": task.contact_name,
         "goal": task.goal, "recipient_language": task.recipient_language,
         "ask_for": [i["description"] for i in task.required_info if i["status"] not in RESOLVED],
+        "questions": [i.get("question") or i["description"] for i in task.required_info if i["status"] not in RESOLVED],
         "commitments": task.approved_commitments, "pending_commitment": task.pending_commitment,
     }
 
@@ -578,7 +662,10 @@ satisfies the item's description; "estimate" = specific but approximate ("about 
 "uncertain" = vague, evasive or insufficient for the description (e.g. "nearby" when a time is needed);
 "refused" = they will not or cannot answer this item. value: the normalized answer in English with units.
 evidence: their exact words (short). contradicts_previous: true if it conflicts with a known value.
-Never invent answers; omit items not addressed.
+Never invent answers; omit items not addressed. One exception: when the latest reply makes another item
+impossible to ask (nothing is free, so there are no free times to name and nothing to book), also update that
+item with status "skipped", value null and the same evidence. That is not "refused": refused is only for a
+person who declines to answer. Never skip an item that could still be asked.
 signals: readback_confirmed true/false only if they responded to a read-back, else null.
 commitment_requested: text if they ask the assistant to agree to pay, book, sign, or share personal data.
 callback_at / promised_at: absolute ISO-8601 with UTC offset (convert relative times using now).
@@ -666,6 +753,35 @@ def score_answers(db: DB, task: Task, call: CallAttempt, a: Analysis, reply: str
         u.confidence = None  # only Prism sets this; the analysis model sometimes invents a number of its own
     known = {i["key"]: i for i in task.required_info}
     descriptions = {k: i["description"] for k, i in known.items()}
+
+    # The analysis may mark a question "skipped" when another answer ruled it out (nothing is free, so there
+    # are no times to ask about). It also reaches for that, or for "refused", when the question is still worth
+    # asking, so Prism must agree that their words ruled it out. If not, a skip is dropped and Kuroko asks.
+    maybe = [u for u in a.updates if u.key in descriptions
+             and (u.status in ("skipped", "refused") or not_applicable(u.value))]
+    if maybe and config.LLM_MODE != "mock":
+        said = [t.text for t in task.turns if t.call_id == call.id and t.speaker == "recipient"]
+        if not said or said[-1] != reply:
+            said.append(reply)
+        try:  # everything they have said in this call: the skip is often reported a reply or two late
+            ruled_out = sarvam.decide({"their_replies_in_order": said[-6:]}, {u.key: {"type": "noul", "instructions": (
+                f"Has what they said ruled this question out, so that asking it would make no sense: "
+                f"{descriptions[u.key]}? Yes only if what they said makes it impossible or meaningless (for example "
+                "nothing is available, so there is nothing to choose or book). No if it could still be asked, or if "
+                "they simply declined to answer.")} for u in maybe})
+            agreed = {u.key for u in maybe if ruled_out[u.key]["noul"] >= 0.75}
+        except (ProviderError, KeyError, TypeError):
+            agreed = set()
+        for u in maybe:
+            if known[u.key]["status"] in ("confirmed", "estimate"):
+                a.updates.remove(u)  # already answered: nothing to skip
+            elif u.key in agreed:
+                u.status, u.value = "skipped", None
+            elif u.status == "refused":
+                u.value = None if not_applicable(u.value) else u.value
+            else:
+                a.updates.remove(u)
+                log(db, task, "agent", "skip_refused", key=u.key)
 
     def restated(u: Update) -> bool:
         have = known[u.key]
@@ -874,6 +990,7 @@ def _schedule_follow_up(db, task):
 
 SUMMARY_SYSTEM = """Summarize a phone task's outcome for the requester in %s. 2-5 short sentences.
 Clearly separate confirmed facts, estimates (say they are approximate) and anything unanswered.
+Say nothing about a kind that has no facts in it (never "there were no estimates").
 Never claim more than the facts show. Mention a follow-up time only if one was given. Lead with what
 was learned. This was a rehearsal call (no real phone line is connected yet): say so in one short clause
 at the very end, not at the start. Write dates and times the way people say them, never as ISO strings. Return ONLY JSON: {"summary": "..."}"""
@@ -882,7 +999,8 @@ at the very end, not at the start. Write dates and times the way people say them
 def _summarize(db: DB, task: Task, user: User):
     try:
         task.result_summary = llm.ask_json(SUMMARY_SYSTEM % lang_name(task.requester_language) + gender_rule(task.requester_language), json.dumps({
-            "goal": task.goal, "facts": _facts(task), "follow_up": task.follow_up_reason,
+            "goal": task.goal, "facts": [f for f in _facts(task) if f["status"] != "skipped"],
+            "follow_up": task.follow_up_reason,
             "follow_up_at_local": task.follow_up_at.astimezone(ZoneInfo(user.timezone)).isoformat(timespec="minutes")
             if task.follow_up_at else None,
         }, ensure_ascii=False), Summary).summary
@@ -905,7 +1023,7 @@ def call_report(task: Task) -> dict | None:
         return None
     connected = [c for c in ended if c.status not in NOT_CONNECTED]
     agent = [t for t in task.turns if t.speaker == "agent"]
-    statuses = [i["status"] for i in task.required_info]
+    statuses = [i["status"] for i in task.required_info if i["status"] != "skipped"]  # skipped: not needed after all
     confirmed, estimate = statuses.count("confirmed"), statuses.count("estimate")
     read_back = None  # None: never got as far as reading the answers back
     if any(t.intent == "verify" for t in agent):
@@ -917,7 +1035,8 @@ def call_report(task: Task) -> dict | None:
         "started_at": task.calls[0].created_at, "ended_at": ended[-1].ended_at,
         "seconds": int(sum((c.ended_at - c.created_at).total_seconds() for c in connected)),
         "answers": {"total": len(statuses), "confirmed": confirmed, "estimate": estimate,
-                    "open": len(statuses) - confirmed - estimate},
+                    "open": len(statuses) - confirmed - estimate,
+                    "skipped": len(task.required_info) - len(statuses)},
         "asked_again": sum(t.intent == "clarify" for t in agent),
         "read_back": read_back,
         "confidence": _average([i.get("confidence") for i in task.required_info
@@ -987,7 +1106,7 @@ def fallback_summary(task: Task) -> str:
     parts = ["[Rehearsal call] "]
     for i in task.required_info:
         label = {"confirmed": "Confirmed", "estimate": "Estimate", "refused": "Refused",
-                 "unanswered": "Not answered", "uncertain": "Unclear"}.get(i["status"], "Not asked yet")
+                 "unanswered": "Not answered", "uncertain": "Unclear", "skipped": "Not needed"}.get(i["status"], "Not asked yet")
         parts.append(f"{i['description']}: {label}" + (f" — {i['value']}" if i.get("value") else "") + ". ")
     return "".join(parts).strip()
 
