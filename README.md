@@ -1,6 +1,10 @@
 # Kuroko: an AI agent that makes your phone calls, in 10 Indian languages
 
-**You speak your language. Kuroko speaks theirs.** Built on Sarvam AI for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon), December 2026.
+> **Track: Stop Procrastinating (Resolution 05)** · [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon), December 2026
+>
+> The track asks for an agent that gets everyday tasks done for you. Kuroko is that agent for phone calls: it makes the day-to-day calls you keep putting off, and tells you the answer.
+
+**You speak your language. Kuroko speaks theirs.** Built on Sarvam AI.
 
 Kuroko is for the phone call you keep putting off: the plumber, the clinic, the supplier, the bus conductor who speaks another language. You say what you need. Kuroko makes the call, asks the questions, asks again when an answer is vague, and brings back the answer in your language.
 
@@ -9,7 +13,8 @@ Kuroko is for the phone call you keep putting off: the plumber, the clinic, the 
 | | |
 |---|---|
 | **What it does** | Takes a request by voice or text, plans the call, asks your approval, phones the person, and reports back what is confirmed and what is not |
-| **Problem it solves** | Everyday calls that don't get made, because of time, hesitation or a language gap. This is the hackathon's *Stop Procrastinating* resolution: an agent that gets an everyday task done for you |
+| **Problem it solves** | Everyday calls that don't get made, because of time, hesitation or a language gap. Kuroko is an agent that gets those everyday tasks done for you |
+| **Hackathon track** | Stop Procrastinating (Resolution 05) |
 | **Sarvam products (6)** | Sarvam 105B, Sarvam Prism, Saaras, Bulbul, Mayura and Sarvam Voice Agents. No other AI provider is used. [What each one does](#sarvam-products-used) |
 | **Indian languages (10)** | Hindi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Punjabi and Odia, plus English. [What works in each](#languages) |
 | **Run it yourself** | [Setup](#setup) takes about five minutes and needs one Sarvam API key. In the app, **Try it now** needs no sign-up |
