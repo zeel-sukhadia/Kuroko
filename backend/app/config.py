@@ -31,4 +31,38 @@ VAPID_PUBLIC_KEY = _env("VAPID_PUBLIC_KEY")
 VAPID_PRIVATE_KEY = _env("VAPID_PRIVATE_KEY")
 VAPID_SUBJECT = _env("VAPID_SUBJECT", "mailto:admin@example.com")
 
-TELEPHONY_MODE = "simulated"  # only mode implemented; see README "Real telephony"
+# Real phone calls: Sarvam Voice Agents. See docs/real-calls.md for where each value comes from.
+VOICE_API_KEY = _env("SARVAM_VOICE_API_KEY") or SARVAM_API_KEY   # Voice Agents dashboard: Settings -> API Key
+VOICE_BASE_URL = _env("SARVAM_VOICE_BASE_URL", "https://apps.sarvam.ai/api/outbounds").rstrip("/")
+VOICE_DATA_URL = _env("SARVAM_VOICE_DATA_URL", "https://apps.sarvam.ai/api/analytics").rstrip("/")  # call results
+VOICE_ORG_ID = _env("SARVAM_VOICE_ORG_ID")
+VOICE_WORKSPACE_ID = _env("SARVAM_VOICE_WORKSPACE_ID")
+VOICE_APP_ID = _env("SARVAM_VOICE_APP_ID")                       # the agent that speaks on the call
+VOICE_APP_VERSION = int(_env("SARVAM_VOICE_APP_VERSION", "0") or 0)  # its committed version
+VOICE_CONNECTION_ID = _env("SARVAM_VOICE_CONNECTION_ID")         # the phone connection (for example "Sarvam Vobiz")
+VOICE_NUMBER = _env("SARVAM_VOICE_NUMBER")                       # the number Kuroko calls from, as +91...
+# Optional: the public address of this backend. With it Sarvam also pushes each result here the moment a call
+# ends; without it Kuroko fetches the result from Sarvam itself, which works from a laptop too.
+PUBLIC_BASE_URL = _env("PUBLIC_BASE_URL").rstrip("/")
+VOICE_WEBHOOK_SECRET = _env("VOICE_WEBHOOK_SECRET")              # signs the result address; defaults to the API key
+VOICE_RESULT_TIMEOUT_MINUTES = int(_env("VOICE_RESULT_TIMEOUT_MINUTES", "30"))
+
+
+def _telephony_mode() -> str:
+    """"sarvam" (a real phone rings) only when the key, ids and number are all set; otherwise a call is a rehearsal."""
+    ready = all([VOICE_API_KEY, VOICE_ORG_ID, VOICE_WORKSPACE_ID, VOICE_APP_ID, VOICE_APP_VERSION,
+                 VOICE_CONNECTION_ID, VOICE_NUMBER])
+    return "sarvam" if ready and _env("TELEPHONY_MODE", "auto").lower() != "simulated" else "simulated"
+
+
+TELEPHONY_MODE = _telephony_mode()
+
+# Who may ring a real phone. A guest ("Try it now") always gets a rehearsal. A signed-up account gets
+# REAL_CALLS_PER_USER tasks that ring a real phone; after that its calls are rehearsals again. REAL_CALLS_PER_DAY
+# caps the real-call tasks started by everyone together in 24 hours, which bounds what a day can cost.
+REAL_CALLS_PER_USER = int(_env("REAL_CALLS_PER_USER", "3"))
+REAL_CALLS_PER_DAY = int(_env("REAL_CALLS_PER_DAY", "20"))
+# The owner's sign-in email(s), comma-separated: no real-call limit, and the Insights page (who uses what).
+# Sign-up does not verify an email, so create this account yourself before sharing the app.
+OWNER_EMAILS = {e.strip().lower() for e in _env("OWNER_EMAILS").split(",") if e.strip()}
+VOICE_RATE_PER_MINUTE = float(_env("VOICE_RATE_PER_MINUTE", "3.9"))  # rupees a minute, for the cost estimate

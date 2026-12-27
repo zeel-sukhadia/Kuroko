@@ -10,15 +10,16 @@ from datetime import timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session as DB
+from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
 
-from . import config, engine, llm, sarvam
-from .db import (Approval, Contact, Notification, PushSubscription, Session, SessionLocal, Task, User,
+from . import config, engine, insights, llm, sarvam, voice
+from .db import (Approval, CallAttempt, Contact, Notification, PushSubscription, Session, SessionLocal, Task, User,
                  init_db, now)
 from .sarvam import LANGUAGES, ProviderError
 
@@ -106,13 +107,14 @@ def register(body: Credentials, response: Response, db: DB = Depends(get_db)):
     user = User(email=email, password_hash=hash_password(body.password), display_name=body.display_name.strip())
     db.add(user)
     db.flush()
+    engine.track(db, user.id, "signed_up")
     token = _start_session(db, user, response)
     out = me_out(user)
     out["token"] = token
     return out
 
 
-GUEST_DOMAIN = "@guest.kuroko.invalid"  # not a registrable address, so nobody can sign up or sign in with it
+GUEST_DOMAIN = engine.GUEST_DOMAIN
 
 
 @app.post("/api/auth/guest")
@@ -122,6 +124,7 @@ def guest(response: Response, db: DB = Depends(get_db)):
                 password_hash=hash_password(secrets.token_urlsafe(24)))
     db.add(user)
     db.flush()
+    engine.track(db, user.id, "guest_started")
     token = _start_session(db, user, response)
     out = me_out(user)
     out["token"] = token
@@ -133,10 +136,27 @@ def login(body: Credentials, response: Response, db: DB = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == body.email.lower()))
     if not user or not check_password(body.password, user.password_hash):
         raise HTTPException(401, "Wrong email or password")
+    engine.track(db, user.id, "signed_in")
     token = _start_session(db, user, response)
     out = me_out(user)
     out["token"] = token
     return out
+
+
+@app.post("/api/auth/upgrade")
+def upgrade(body: Credentials, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """A guest becomes an account and keeps everything they did. An account can ring a real phone."""
+    if not engine.is_guest(user):
+        raise HTTPException(409, "You already have an account")
+    email = body.email.lower()
+    if db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(409, "An account with this email already exists")
+    user.email, user.password_hash = email, hash_password(body.password)
+    if body.display_name.strip():
+        user.display_name = body.display_name.strip()
+    engine.track(db, user.id, "signed_up", from_guest=True)
+    db.commit()
+    return me_out(user)
 
 
 @app.post("/api/auth/logout")
@@ -159,7 +179,8 @@ def me_out(u: User) -> dict:
     return {"id": u.id, "email": u.email, "display_name": u.display_name, "language": u.language,
             "approve_every_call": u.approve_every_call, "allow_auto_redial": u.allow_auto_redial,
             "timezone": u.timezone, "quiet_start_hour": u.quiet_start_hour, "quiet_end_hour": u.quiet_end_hour,
-            "guest": u.email.endswith(GUEST_DOMAIN)}
+            "guest": engine.is_guest(u), "owner": engine.is_owner(u),
+            "real_calls": engine.real_call_allowance(object_session(u), u)}
 
 
 class Prefs(BaseModel):
@@ -196,6 +217,7 @@ def update_me(body: Prefs, user: User = Depends(current_user), db: DB = Depends(
 @app.get("/api/meta")
 def meta():
     return {"languages": LANGUAGES, "telephony_mode": config.TELEPHONY_MODE,
+            "real_calls_per_user": config.REAL_CALLS_PER_USER,  # shown on the welcome screen, before sign-up
             "vapid_public_key": config.VAPID_PUBLIC_KEY or None,
             "sarvam_ready": bool(config.SARVAM_API_KEY), "llm_mode": config.LLM_MODE,
             "models": {"stt": sarvam.STT_MODEL, "tts": sarvam.TTS_MODEL, "translate": sarvam.TRANSLATE_MODEL,
@@ -276,12 +298,14 @@ def task_out(t: Task, full: bool = True) -> dict:
     if not full:
         return out
     active = engine.active_call(t)
+    db = object_session(t)
     return {**out,
+            "next_call": engine.call_line(db, t, db.get(User, t.user_id)),  # real phone or rehearsal, and why
             "required_info": [{k: i.get(k) for k in ("key", "description", "question", "status", "value", "evidence", "confidence")}
                               for i in t.required_info],
             "missing_inputs": t.missing_inputs, "risk_flags": t.risk_flags,
             "pending_turn": bool(t.checkpoint.get("pending_turn")), "report": engine.call_report(t),
-            "active_call": {"id": active.id, "mode": active.mode} if active else None,
+            "active_call": {"id": active.id, "mode": active.mode, "phase": engine.live_phase(t)} if active else None,
             "calls": [{"id": c.id, "mode": c.mode, "status": c.status, "created_at": c.created_at,
                        "ended_at": c.ended_at, "failure_reason": c.failure_reason} for c in t.calls],
             "turns": [{"id": x.id, "call_id": x.call_id, "speaker": x.speaker, "text": x.text,
@@ -348,6 +372,8 @@ def create_task(body: TaskIn, bg: BackgroundTasks, user: User = Depends(current_
     db.add(task)
     db.flush()
     engine.log(db, task, user.id, "created")
+    engine.track(db, user.id, "task_created", requester_language=requester_language,
+                 recipient_language=body.recipient_language)
     if body.contact_id or body.contact_phone or body.contact_name:
         engine.resolve_contact(db, task, body.contact_name, body.contact_phone, body.contact_id)
     engine.begin_planning(db, task)
@@ -357,8 +383,12 @@ def create_task(body: TaskIn, bg: BackgroundTasks, user: User = Depends(current_
 
 
 @app.get("/api/tasks/{tid}")
-def get_task(tid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
-    return task_out(own_task(db, user, tid))
+def get_task(tid: str, bg: BackgroundTasks, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    task = own_task(db, user, tid)
+    if engine.settle_live_call(db, task, user):  # a real call: has it ended, is its result overdue or unread?
+        db.commit()
+        _start_reading(bg, task)
+    return task_out(task)
 
 
 @app.delete("/api/tasks/{tid}")
@@ -500,9 +530,56 @@ class SimOutcomeIn(BaseModel):
 @app.post("/api/tasks/{tid}/sim/outcome")
 def sim_outcome(tid: str, body: SimOutcomeIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
     task = own_task(db, user, tid)
+    if engine.live_phase(task):
+        raise HTTPException(409, "This is a real phone call: its outcome comes from the phone line")
     engine.call_outcome(db, task, user, body.call_id, body.outcome)
     db.commit()
     return task_out(task)
+
+
+# ---------------------------------------------------------------- real calls: the result from Sarvam Voice Agents
+# Sarvam posts here when a call it placed for Kuroko has ended. Nobody is signed in on this route: the address
+# itself carries a signature for that one call (voice.result_url), and anything else gets a 404.
+
+def _read_call(task_id: str):
+    with SessionLocal() as db:
+        task = db.get(Task, task_id)
+        try:
+            if task and engine.read_live_call(db, task, db.get(User, task.user_id)):
+                db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("reading the call for %s failed", task_id)  # opening the task tries again
+
+
+def _start_reading(bg: BackgroundTasks, task: Task):
+    """A real call has just ended: read its transcript without holding up the request that noticed."""
+    if not engine.needs_reading(task):
+        return
+    if config.SYNC_PLANNING:
+        _read_call(task.id)
+    else:
+        bg.add_task(_read_call, task.id)
+
+
+@app.post("/api/voice/result/{call_id}/{signature}")
+def voice_result(call_id: str, signature: str, bg: BackgroundTasks, payload: dict = Body(...),
+                 db: DB = Depends(get_db)):
+    if config.TELEPHONY_MODE != "sarvam" or not hmac.compare_digest(signature, voice.signature(call_id)):
+        raise HTTPException(404, "Not found")
+    call = db.get(CallAttempt, call_id)
+    task = db.get(Task, call.task_id) if call and call.mode == "sarvam" else None
+    if not task:
+        raise HTTPException(404, "Not found")
+    live = task.checkpoint.get("live") or {}
+    expected = live.get("attempt_id")
+    if call.status != "in_progress" or live.get("review") or \
+            (expected and payload.get("attempt_id") not in (None, expected)):
+        return {"ok": True, "ignored": True}  # a repeat, a call Kuroko stopped waiting for, or another attempt
+    engine.live_result(db, task, db.get(User, task.user_id), call, payload)
+    db.commit()
+    _start_reading(bg, task)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- rehearsal stand-in
@@ -530,8 +607,8 @@ def stand_in_reply(tid: str, user: User = Depends(current_user), db: DB = Depend
     """The simulated contact's next line (not stored; the client sends it through /sim/reply)."""
     task = own_task(db, user, tid)
     call = engine.active_call(task)
-    if not call:
-        raise HTTPException(409, "No active call")
+    if not call or call.mode != "simulated":
+        raise HTTPException(409, "No rehearsal call is in progress")
     lang = engine.lang_name(task.recipient_language)
     voice = sarvam.CONTACT_VOICES.get(task.recipient_language or "en-IN")
     line = llm.ask_json(CONTACT_SYSTEM % (lang, lang) + sarvam.gender_rule(task.recipient_language, voice), json.dumps({
@@ -543,6 +620,8 @@ def stand_in_reply(tid: str, user: User = Depends(current_user), db: DB = Depend
     except ProviderError as e:
         log.warning("stand-in audio failed: %s", e)
         audio = None  # the rehearsal continues with text only
+    engine.track(db, user.id, "stand_in")
+    db.commit()
     return {"text": line.text, "english": line.english, "audio_mp3_b64": audio}
 
 
@@ -563,13 +642,16 @@ def subtitles(body: SubtitlesIn, user: User = Depends(current_user)):
 # ---------------------------------------------------------------- speech (Saaras / Bulbul)
 
 @app.post("/api/stt")
-async def stt(audio: UploadFile = File(...), language: str = Form(...), user: User = Depends(current_user)):
+async def stt(audio: UploadFile = File(...), language: str = Form(...), user: User = Depends(current_user),
+              db: DB = Depends(get_db)):
     data = await audio.read()
     if not data:
         raise HTTPException(422, "No audio received")
     if len(data) > 5_000_000:
         raise HTTPException(413, "Recording too long (30 s max)")
     text = sarvam.transcribe(data, audio.filename or "speech.wav", language)
+    engine.track(db, user.id, "voice_input", language=language)
+    db.commit()
     return {"transcript": text, "empty": not text}
 
 
@@ -579,7 +661,10 @@ def turn_audio(tid: str, turn_id: str, user: User = Depends(current_user), db: D
     turn = next((x for x in task.turns if x.id == turn_id), None)
     if not turn:
         raise HTTPException(404, "Turn not found")
-    return Response(sarvam.synthesize(turn.text, turn.language or task.recipient_language), media_type="audio/mpeg")
+    audio = sarvam.synthesize(turn.text, turn.language or task.recipient_language)
+    engine.track(db, user.id, "listened", what="line")
+    db.commit()
+    return Response(audio, media_type="audio/mpeg")
 
 
 # The mascot's hello, one fixed line per language. Fixed, so this is never an open text-to-speech endpoint.
@@ -605,7 +690,32 @@ def summary_audio(tid: str, user: User = Depends(current_user), db: DB = Depends
     task = own_task(db, user, tid)
     if not task.result_summary:
         raise HTTPException(404, "No summary yet")
-    return Response(sarvam.synthesize(task.result_summary, task.requester_language), media_type="audio/mpeg")
+    audio = sarvam.synthesize(task.result_summary, task.requester_language)
+    engine.track(db, user.id, "listened", what="summary")
+    db.commit()
+    return Response(audio, media_type="audio/mpeg")
+
+
+# ---------------------------------------------------------------- usage and the owner's insights
+
+class UsageIn(BaseModel):
+    """Something done on the screen that the backend cannot see: a page opened, the mascot played with."""
+    kind: Literal["screen", "mascot", "report"]
+    name: str = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9_-]+$")
+
+
+@app.post("/api/usage")
+def usage(body: UsageIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    engine.track(db, user.id, body.kind, name=body.name)
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/owner/insights")
+def owner_insights(days: int = 14, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    if not engine.is_owner(user):
+        raise HTTPException(404, "Not found")  # to everyone else this page does not exist
+    return insights.build(db, user, min(max(days, 1), 90))
 
 
 # ---------------------------------------------------------------- notifications & push

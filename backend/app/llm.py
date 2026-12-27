@@ -20,7 +20,7 @@ log = logging.getLogger("llm")
 MODEL = "sarvam-105b"
 TALK_MODEL = "sarvam-105b-conversations"
 # Schemas that need thought get the reasoning model at this effort. Everything else is wording: TALK_MODEL.
-REASONING = {"Plan": "medium", "Analysis": "low"}
+REASONING = {"Plan": "medium", "Analysis": "low", "CallReview": "low"}
 MOCK_TAG = "[Practice mode, not Sarvam 105B]"
 # Pydantic still enforces these after the reply arrives; the API is only asked for the JSON shape.
 _NOT_SENT = {"title", "default", "pattern", "minLength", "maxLength", "minItems", "maxItems"}

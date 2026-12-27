@@ -49,6 +49,9 @@ def run_job(db: DB, job: Job):
     elif job.kind == "follow_up_due":
         job.status = "done"
         engine.run_due_follow_up(db, task, user)
+    elif job.kind in ("call_timeout", "call_check"):  # a real call that is still out: has it ended by now?
+        job.status = "done"
+        engine.check_live_call(db, task, user)
 
 
 def process_jobs(db: DB):

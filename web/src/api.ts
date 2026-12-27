@@ -11,9 +11,34 @@ export interface Me {
   approve_every_call: boolean; allow_auto_redial: boolean; timezone: string;
   quiet_start_hour: number | null; quiet_end_hour: number | null;
   guest?: boolean; token?: string;
+  /** The owner sees the Insights page and has no real-call limit. */
+  owner?: boolean; real_calls?: RealCalls;
+}
+/** Why a call is a rehearsal: no phone line set ("off"), not signed up ("guest"), the account's real calls are
+ *  used up ("limit"), or everyone together reached today's cap ("daily"). */
+export type RehearsalReason = "off" | "guest" | "limit" | "daily" | null;
+/** Whether a new task of this person rings a real phone. limit is null for the owner. */
+export interface RealCalls { allowed: boolean; reason: RehearsalReason; used: number; limit: number | null }
+export interface InsightsData {
+  days: number; generated_at: string;
+  limits: { per_user: number; per_day: number; started_last_24h: number; rate_per_minute: number; phone_line: boolean };
+  totals: InsightTotals; period: InsightTotals & { active_users: number };
+  funnel: { step: string; users: number }[];
+  by_day: { day: string; new_accounts: number; new_guests: number; tasks: number; real_calls: number; rehearsal_calls: number }[];
+  languages: { requester: { code: string; count: number }[]; recipient: { code: string; count: number }[] };
+  outcomes: { tasks: { state: string; count: number }[]; real_calls: { status: string; count: number }[]; rehearsal_calls: { status: string; count: number }[] };
+  features: { kind: string; events: number; users: number }[];
+  users: { name: string | null; email: string | null; guest: boolean; joined: string; last_active: string | null;
+    tasks: number; real_calls: number; rehearsal_calls: number; real_minutes: number }[];
+}
+export interface InsightTotals {
+  accounts: number; guests: number; tasks: number; real_calls: number; rehearsal_calls: number;
+  real_minutes: number; estimated_cost: number; real_call_users: number;
 }
 export interface Meta {
   languages: Record<string, string>; telephony_mode: string; vapid_public_key: string | null;
+  /** How many tasks of one account may ring a real phone. */
+  real_calls_per_user: number;
   sarvam_ready: boolean; llm_mode: "sarvam" | "mock";
   models: { stt: string; tts: string; translate: string; llm: string; talk: string };
 }
@@ -31,6 +56,8 @@ export interface TaskSummary {
   manual_takeover: boolean; created_at: string; updated_at: string;
 }
 export interface CallReport {
+  /** "simulated" = a rehearsal in the app; anything else = a real phone call. */
+  mode: string;
   calls: number; connected: number; last_status: string; started_at: string; ended_at: string; seconds: number;
   answers: { total: number; confirmed: number; estimate: number; open: number; skipped?: number };
   asked_again: number; read_back: boolean | null; lines: { kuroko: number; them: number };
@@ -42,15 +69,24 @@ export type MarkKind = "answer" | "asked_again" | "read_back" | "language";
 /** How the last conversation unfolded. Times are seconds from the start of that call. */
 export interface Timeline {
   call_id: string; seconds: number;
+  /** True for a real call: its lines come back without times, so they are spread by how much was said. */
+  estimated?: boolean;
   parts: { turn: string; at: number; to: number; grade: Grade; confidence: number | null }[];
   marks: { kind: MarkKind; at: number; turn: string; note: string | null }[];
 }
 export interface Task extends TaskSummary {
   required_info: InfoItem[]; missing_inputs: string[]; risk_flags: string[]; pending_turn: boolean; report: CallReport | null;
-  active_call: { id: string; mode: string } | null; calls: Call[]; turns: Turn[]; approvals: Approval[];
+  /** phase is set on a real call only: "calling" (ringing or talking) or "reading" (ended, Kuroko reads it). */
+  active_call: { id: string; mode: string; phase?: "calling" | "reading" | null } | null;
+  /** The line this task's next call goes out on: a real phone ("sarvam") or a rehearsal, and why. */
+  next_call: { mode: string; reason: RehearsalReason };
+  calls: Call[]; turns: Turn[]; approvals: Approval[];
   events: { actor: string; kind: string; detail: Record<string, any>; at: string }[];
 }
 export interface Notice { id: string; task_id: string | null; kind: string; title: string; body: string; read: boolean; created_at: string }
+
+/** A call on a real phone line, as opposed to a rehearsal inside the app. */
+export const isRealCall = (mode?: string | null) => !!mode && mode !== "simulated";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public retryable = false) { super(message); }
@@ -110,6 +146,12 @@ export const api = {
     if (me.token && typeof localStorage !== "undefined") localStorage.setItem(TOKEN_KEY, me.token);
     return me;
   },
+  /** A guest becomes an account and keeps their calls. */
+  upgrade: (email: string, password: string, display_name: string) =>
+    req<Me>("POST", "/auth/upgrade", { email, password, display_name }),
+  /** Tell the backend which screen or feature was used (a name only). Never fails loudly. */
+  usage: (kind: "screen" | "mascot" | "report", name: string) => { req("POST", "/usage", { kind, name }).catch(() => {}); },
+  insights: (days: number) => req<InsightsData>("GET", `/owner/insights?days=${days}`),
   logout: async () => {
     if (typeof localStorage !== "undefined") localStorage.removeItem(TOKEN_KEY);
     return req("POST", "/auth/logout");

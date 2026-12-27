@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ApiError, STATE_LABEL, TaskState, api } from "./api";
 import { Recorder, startRecording } from "./web";
 
@@ -31,6 +32,7 @@ const ICONS = {
   stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />,
   bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></>,
   sliders: <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />,
+  chart: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
   buddy: <><path d="M5 21v-8a7 7 0 0 1 14 0v8" /><rect x="8.5" y="10.5" width="7" height="5.5" rx="1.5" /><path d="M10.8 12.7v1M13.2 12.7v1" /></>,
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
   back: <path d="M15 18l-6-6 6-6" />,
@@ -167,7 +169,11 @@ export function LanguageGrid({ languages, value, onChange }: {
   return (
     <div className="lang-grid" role="group" aria-label="Language">
       {Object.entries(languages).map(([code, name]) => (
-        <button key={code} type="button" aria-pressed={value === code} onClick={() => onChange(code)}>{name}</button>
+        <button key={code} type="button" aria-pressed={value === code} onClick={() => onChange(code)}>
+          {/* "हिन्दी (Hindi)": the name in its own script, the English name small beneath it */}
+          <span lang={code.slice(0, 2)}>{name.replace(/\s*\(.*\)$/, "")}</span>
+          {/\((.*)\)$/.test(name) && <small>{name.match(/\((.*)\)$/)![1]}</small>}
+        </button>
       ))}
     </div>
   );
@@ -205,4 +211,58 @@ export function PhoneInput({ value, onChange, required = false, id }: {
       pattern="\d{10}" title="Exactly 10 digits" placeholder="10-digit number" required={required}
       value={value} onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 10))} />
   );
+}
+
+/** The language this browser is set to, if Kuroko speaks it: the first screen starts with it chosen. */
+export function browserLanguage(languages: Record<string, string>): string | null {
+  for (const tag of navigator.languages ?? [navigator.language]) {
+    const two = tag.slice(0, 2).toLowerCase();
+    const hit = Object.keys(languages).find((code) => code.slice(0, 2) === (two === "or" ? "od" : two));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** The kabuki curtain, drawn open once per visit. Decoration only: clicks pass straight through it. */
+export function Opening() {
+  const [show, setShow] = useState(() => {
+    try {
+      return !sessionStorage.getItem("kuroko_opened") && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch { return false; }
+  });
+  useEffect(() => {
+    if (!show) return;
+    try { sessionStorage.setItem("kuroko_opened", "1"); } catch { /* private mode: it plays again next time */ }
+    const t = setTimeout(() => setShow(false), 1700);
+    return () => clearTimeout(t);
+  }, [show]);
+  if (!show) return null;
+  return (
+    <div className="opening" aria-hidden>
+      <span className="opening-half" /><span className="opening-half" />
+      <b lang="ja">黒子</b>
+    </div>
+  );
+}
+
+/** A few cherry petals drift down once, when the report of a finished call first arrives. */
+export function Petals() {
+  const [on, setOn] = useState(true);
+  const petals = useRef(Array.from({ length: 16 }, () => ({
+    left: Math.round(Math.random() * 100), delay: Math.round(Math.random() * 900),
+    time: 2600 + Math.round(Math.random() * 1800), size: 9 + Math.round(Math.random() * 8),
+    sway: Math.round(Math.random() * 90 - 45),
+  }))).current;
+  useEffect(() => {
+    const t = setTimeout(() => setOn(false), 5800);
+    return () => clearTimeout(t);
+  }, []);
+  if (!on) return null;
+  return createPortal(
+    <div className="petals" aria-hidden>
+      {petals.map((p, i) => (
+        <i key={i} style={{ left: `${p.left}%`, width: p.size, height: p.size, animationDelay: `${p.delay}ms`,
+          animationDuration: `${p.time}ms`, "--sway": `${p.sway}px` } as CSSProperties} />
+      ))}
+    </div>, document.body);
 }

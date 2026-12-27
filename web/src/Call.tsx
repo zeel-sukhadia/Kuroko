@@ -1,7 +1,8 @@
 // The call screen. Kuroko's side is the real engine: it plans, asks follow-ups, reads answers back and writes
-// the report. No phone line is connected yet, so every call here is a rehearsal: the other person is played
-// by an AI stand-in (Sarvam 105B, with a second Bulbul voice) or by you. The screen always says so, and a
-// rehearsal is never presented as a real phone call.
+// the report. Without a phone line every call is a rehearsal: the other person is played by an AI stand-in
+// (Sarvam 105B, with a second Bulbul voice) or by you. The screen always says so, and a rehearsal is never
+// presented as a real phone call. With a phone line (Sarvam Voice Agents) the call happens on a real phone and
+// LiveCallPanel waits for it: the conversation comes back when the call ends.
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Meta, Task, api } from "./api";
@@ -112,6 +113,48 @@ export function Bubble({ side, who, tag, text, lang, sub, speaking, turn, childr
       {sub && <div className="bubble-sub">{sub}</div>}
       {children}
     </div>
+  );
+}
+
+/** A real phone call in progress. Kuroko is not in the browser for this one, so there is nothing to play. */
+export function LiveCallPanel({ task, meta, phase, busy, onCancel }: {
+  task: Task; meta: Meta; phase: "placing" | "calling" | "reading"; busy: boolean; onCancel: () => void;
+}) {
+  const who = task.contact.name || task.contact.phone || "them";
+  const call = task.calls.find((c) => c.id === task.active_call?.id);
+  const from = call ? new Date(call.created_at).getTime() : Date.now();
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const lang = meta.languages[task.recipient_language || ""];
+  return (
+    <section className="phone" data-phase={phase === "reading" ? "ended" : "live"} aria-label={`Call with ${who}`}>
+      <div className="phone-bar">
+        <span className="tag" data-real title="A real phone rings. Sarvam Voice Agents carries the call.">Real call</span>
+      </div>
+      <div className="dial">
+        <div className="ring" data-still={phase === "reading" || undefined}><span className="avatar xl" aria-hidden>{initials(who)}</span></div>
+        <div className="dial-name">{who}</div>
+        <div className="muted">{[task.contact.name ? task.contact.phone : null, lang].filter(Boolean).join(" · ")}</div>
+        <div className="dial-status" role="status">
+          {phase === "placing" ? "Placing the call…"
+            : phase === "reading" ? "Call ended. Kuroko is reading the conversation…"
+            : `On the phone · ${mmss(Math.max(0, Date.now() - from))}`}
+        </div>
+        <div className="hint">
+          {phase === "reading" ? "The report will be here in a moment."
+            : "Kuroko is on a real phone line. The conversation and the report appear here shortly after the call ends: it can take up to a minute."}
+        </div>
+      </div>
+      {phase === "calling" && (
+        <div className="phone-actions">
+          <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={onCancel}>Cancel this task</button>
+          <span>A ringing phone can't be hung up from here. Cancelling stops Kuroko from using the result.</span>
+        </div>
+      )}
+    </section>
   );
 }
 

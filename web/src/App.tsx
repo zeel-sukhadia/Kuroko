@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ApiError, Me, Meta, Notice, api } from "./api";
+import { ApiError, Me, Meta, Notice, api, isRealCall } from "./api";
 import Home from "./Home";
+import Insights from "./Insights";
 import Mascot from "./Mascot";
 import Settings from "./Settings";
 import TaskView from "./TaskView";
-import { ErrorNotice, Icon, LanguageGrid, Logo, fmtTime, useAction } from "./ui";
+import { ErrorNotice, Icon, LanguageGrid, Logo, browserLanguage, fmtTime, useAction } from "./ui";
 
 function useHashRoute() {
   const [hash, setHash] = useState(location.hash.slice(1) || "/");
@@ -39,6 +40,10 @@ export default function App() {
     return () => clearInterval(t);
   }, [me, pollUnread]);
 
+  const screen = route.split("/")[1] || "home"; // which screens get used: a name only, never an id
+  const signedIn = !!me?.language;
+  useEffect(() => { if (signedIn) api.usage("screen", screen === "inbox" ? "updates" : screen); }, [signedIn, screen]);
+
   if (bootError) {
     return (
       <Shell>
@@ -48,7 +53,7 @@ export default function App() {
     );
   }
   if (!meta || me === undefined) return <Shell><p className="loading">Loading</p></Shell>;
-  if (me === null) return <Shell><Welcome onDone={setMe} /></Shell>;
+  if (me === null) return <Shell><Welcome meta={meta} onDone={setMe} /></Shell>;
   if (!me.language) return <Shell><Onboarding me={me} meta={meta} onDone={(m) => { setMe(m); window.scrollTo(0, 0); }} /></Shell>;
 
   let page;
@@ -56,10 +61,11 @@ export default function App() {
   else if (route === "/updates" || route === "/inbox") page = <Updates onRead={() => setUnread(0)} />;
   else if (route === "/settings") page = <Settings me={me} meta={meta} onChange={setMe} />;
   else if (route === "/kuroko") page = <Mascot key={me.id} me={me} />;
+  else if (route === "/insights" && me.owner) page = <Insights meta={meta} />;
   else page = <Home me={me} meta={meta} />;
 
   return (
-    <Shell nav={<Nav route={route} unread={unread} />}
+    <Shell nav={<Nav route={route} unread={unread} owner={!!me.owner} />}
       note={meta.llm_mode === "mock" ? "Offline practice mode: replies are canned, not from Sarvam 105B." : undefined}>
       {page}
     </Shell>
@@ -80,7 +86,7 @@ function Shell({ children, nav, note }: { children: ReactNode; nav?: ReactNode; 
   );
 }
 
-function Nav({ route, unread }: { route: string; unread: number }) {
+function Nav({ route, unread, owner }: { route: string; unread: number; owner: boolean }) {
   const cur = (on: boolean) => (on ? "page" : undefined);
   return (
     <nav className="nav" aria-label="Main">
@@ -90,17 +96,20 @@ function Nav({ route, unread }: { route: string; unread: number }) {
         {unread > 0 && <b className="count" aria-label={`${unread} unread`}>{unread}</b>}
       </a>
       <a href="#/kuroko" aria-current={cur(route === "/kuroko")}><Icon name="buddy" /><span>Kuroko</span></a>
+      {owner && <a href="#/insights" aria-current={cur(route === "/insights")}><Icon name="chart" /><span>Insights</span></a>}
       <a href="#/settings" aria-current={cur(route === "/settings")}><Icon name="sliders" /><span>Settings</span></a>
     </nav>
   );
 }
 
-function Welcome({ onDone }: { onDone: (m: Me) => void }) {
+function Welcome({ meta, onDone }: { meta: Meta; onDone: (m: Me) => void }) {
   const [auth, setAuth] = useState<null | "login" | "register">(null);
   const guest = useAction();
+  const real = isRealCall(meta.telephony_mode) ? meta.real_calls_per_user : 0; // real calls an account gets
   return (
     <>
       <section className="hero">
+        <span className="hero-kanji" lang="ja" aria-hidden>黒子</span>
         <Logo size={128} hero />
         <p className="kicker">Your calls, made for you</p>
         <h1 className="display">You speak your language.<br />Kuroko speaks theirs.</h1>
@@ -112,18 +121,24 @@ function Welcome({ onDone }: { onDone: (m: Me) => void }) {
           </button>
           <button className="btn btn-lg" onClick={() => setAuth(auth ? null : "login")} aria-expanded={!!auth}>Sign in</button>
         </div>
-        <p className="hint">No sign-up needed to try it.</p>
+        {real > 0 ? (
+          <ul className="ways">
+            <li><b>Try it now</b><span>No sign-up. Kuroko runs a rehearsal call, so you see every step, but no real phone rings.</span></li>
+            <li><b>With a free account</b><span>Kuroko calls the real phone number. You get {real} real {real === 1 ? "call" : "calls"}.{" "}
+              <button type="button" className="linklike" onClick={() => setAuth("register")}>Create an account</button></span></li>
+          </ul>
+        ) : <p className="hint">No sign-up needed to try it.</p>}
         <ErrorNotice error={guest.error} />
       </section>
 
       {auth && <AuthCard mode={auth} setMode={setAuth} onDone={onDone} />}
 
       <section className="how" aria-label="How it works">
-        <article className="card how-step"><b>1</b><h2 className="h3">Tell Kuroko</h2>
+        <article className="card how-step"><b lang="ja" aria-hidden>一</b><h2 className="h3">Tell Kuroko</h2>
           <p className="muted">Say or type what you need, in your own language.</p></article>
-        <article className="card how-step"><b>2</b><h2 className="h3">Kuroko makes the call</h2>
+        <article className="card how-step"><b lang="ja" aria-hidden>二</b><h2 className="h3">Kuroko makes the call</h2>
           <p className="muted">It speaks their language and keeps asking until the answer is clear.</p></article>
-        <article className="card how-step"><b>3</b><h2 className="h3">You get the answer</h2>
+        <article className="card how-step"><b lang="ja" aria-hidden>三</b><h2 className="h3">You get the answer</h2>
           <p className="muted">A short report in your language: what's confirmed, and what isn't.</p></article>
       </section>
 
@@ -150,7 +165,10 @@ function AuthCard({ mode, setMode, onDone }: {
   const [name, setName] = useState("");
   const { busy, error, run } = useAction();
   const ref = useRef<HTMLFormElement>(null);
-  useEffect(() => { ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, []);
+  useEffect(() => { // bring the form into view and put the cursor in its first box: nothing to hunt for
+    ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    ref.current?.querySelector("input")?.focus({ preventScroll: true });
+  }, [mode]);
   const register = mode === "register";
   return (
     <form ref={ref} className="card narrow stack" onSubmit={(e) => {
@@ -180,11 +198,11 @@ function AuthCard({ mode, setMode, onDone }: {
 }
 
 function Onboarding({ me, meta, onDone }: { me: Me; meta: Meta; onDone: (m: Me) => void }) {
-  const [lang, setLang] = useState<string | null>(null);
+  const [lang, setLang] = useState<string | null>(() => browserLanguage(meta.languages));
   const [name, setName] = useState(me.display_name);
   const { busy, error, run } = useAction();
   return (
-    <section className="card narrow stack">
+    <form className="card narrow stack" onSubmit={(e) => e.preventDefault()}>
       <p className="kicker">Before your first call</p>
       <h1 className="h1">Which language do you speak?</h1>
       <p className="muted">Kuroko listens to you and reports back in this language. You can change it later.</p>
@@ -196,7 +214,7 @@ function Onboarding({ me, meta, onDone }: { me: Me; meta: Meta; onDone: (m: Me) 
       <button className="btn btn-primary btn-lg" disabled={!lang || busy} onClick={() => void run(async () => onDone(await api.updateMe({
         language: lang, display_name: name.trim(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       })))}>Continue <Icon name="arrow" /></button>
-    </section>
+    </form>
   );
 }
 
@@ -209,6 +227,7 @@ function Updates({ onRead }: { onRead: () => void }) {
   return (
     <>
       <section className="lead">
+        <p className="jp" lang="ja" aria-hidden>通知</p>
         <h1 className="h1">Updates</h1>
         <p className="muted">Finished calls, answers, and anything that needs your OK.</p>
       </section>
