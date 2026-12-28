@@ -16,8 +16,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DB
 
 from . import config, llm, sarvam, voice
-from .db import (Approval, CallAttempt, Contact, Event, Job, Notification, Task, Turn, UsageEvent, User, new_id,
-                 now)
+from .db import (Approval, CallAttempt, Contact, Event, Job, Notification, Task, Turn, UsageEvent, User,
+                 WhatsAppMessage, new_id, now)
 from .sarvam import LANGUAGES, ProviderError, gender_rule
 
 # ---------------------------------------------------------------- state machine
@@ -63,8 +63,16 @@ def transition(db: DB, task: Task, new: str, actor: str, detail: str | None = No
 
 
 def notify(db: DB, task: Task, kind: str, title: str, body: str):
-    """Durable in-app notification; app.worker delivers Web Push for it."""
-    db.add(Notification(user_id=task.user_id, task_id=task.id, kind=kind, title=title, body=body))
+    """Durable in-app notification; app.worker delivers Web Push for it. A task that was started on WhatsApp
+    gets it there too: whatsapp.deliver sends what is queued here."""
+    n = Notification(id=new_id(), user_id=task.user_id, task_id=task.id, kind=kind, title=title, body=body)
+    db.add(n)
+    if on_whatsapp(task):
+        db.add(WhatsAppMessage(id=new_id(), direction="out", user_id=task.user_id, notification_id=n.id))
+
+
+def on_whatsapp(task: Task) -> bool:
+    return (task.checkpoint or {}).get("channel") == "whatsapp"
 
 
 # ---------------------------------------------------------------- who may ring a real phone, and what was used
@@ -388,6 +396,19 @@ def refusal_looks_wrong(task: Task) -> bool:
         return False  # no second opinion: the refusal stands
 
 
+def create_task(db: DB, user: User, request: str, requester_language: str, recipient_language: str | None = None,
+                channel: str | None = None) -> Task:
+    task = Task(user_id=user.id, original_request=request.strip(), requester_language=requester_language,
+                recipient_language=recipient_language, recipient_language_confirmed=bool(recipient_language),
+                context_notes=[], required_info=[], missing_inputs=[], risk_flags=[], approved_commitments=[],
+                checkpoint={"channel": channel} if channel else {})
+    db.add(task)
+    db.flush()
+    log(db, task, user.id, "created")
+    track(db, user.id, "task_created", requester_language=requester_language, recipient_language=recipient_language)
+    return task
+
+
 def begin_planning(db: DB, task: Task, kind: str = "first"):
     """Mark the task for (re)planning; run_planning does the model work (API background / worker)."""
     transition(db, task, "PLANNING", "agent")
@@ -455,6 +476,8 @@ def run_planning(db: DB, task: Task, user: User):
         task.recipient_language = task.requester_language
     if not task.contact_phone:
         resolve_contact(db, task, plan.contact_name or task.contact_name, plan.contact_phone)
+    elif not task.contact_name:  # the number was given on its own; the name is in the request
+        task.contact_name = plan.contact_name
     log(db, task, "agent", "planned", goal=plan.goal, required=[i.key for i in plan.required_information])
 
     missing = list(plan.missing_inputs)
@@ -571,6 +594,13 @@ RISK_REASONS = {
 
 def request_call(db: DB, task: Task, user: User, kind: str):
     """Next action = call. Either place it now or stop at AWAITING_APPROVAL."""
+    if on_whatsapp(task) and call_line(db, task, user)["mode"] == "simulated":
+        # A rehearsal needs someone in the app to play the other person, so in a chat it would wait forever.
+        cancel_jobs(db, task)
+        task.next_action = "Open Kuroko on the web"
+        transition(db, task, "NEEDS_HUMAN_HELP", "agent", "Kuroko can't ring a real phone for this account right now.")
+        notify(db, task, "needs_help", "I can't make this call", task.status_detail)
+        return
     reasons = approval_reasons(task, user, kind)
     if not reasons:
         return place_call(db, task, user, kind, approval_id=None,
@@ -1751,8 +1781,9 @@ def check_live_call(db: DB, task: Task, user: User):
     if needs_reading(task):
         db.commit()
         read_live_call(db, task, user)
-    elif live_phase(task) and not _live(task).get("review"):  # still no result: ringing, talking or just hung up
+    if live_phase(task):  # no result yet, or its transcript could not be read and gets another try
         n = _live(task).get("checks", 1) + 1
         _set_live(task, checks=n)
-        _schedule(db, task, "call_check", now() + timedelta(seconds=2 * POLL_SECONDS),
+        wait = REVIEW_RETRY_SECONDS if _live(task).get("review") else 2 * POLL_SECONDS
+        _schedule(db, task, "call_check", now() + timedelta(seconds=wait),
                   f"{active_call(task).id}:check:{n}")
