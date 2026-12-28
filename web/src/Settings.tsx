@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Contact, Me, Meta, api, isRealCall } from "./api";
 import type { FormEvent } from "react";
 import { ErrorNotice, Icon, LanguageGrid, PhoneInput, Toggle, useAction } from "./ui";
+import WhatsAppCard from "./WhatsApp";
 import { enablePush, pushSupported } from "./web";
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
@@ -57,6 +58,8 @@ export default function Settings({ me, meta, onChange }: { me: Me; meta: Meta; o
         </section>
 
         <RealCallsCard me={me} onChange={onChange} />
+
+        <WhatsAppCard me={me} />
 
         <Contacts meta={meta} />
 

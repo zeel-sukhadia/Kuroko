@@ -211,6 +211,36 @@ class PushSubscription(Base):
     auth: Mapped[str] = mapped_column(String(100))
 
 
+class WhatsAppLink(Base):
+    """Which WhatsApp number belongs to which account. The number comes from a message its owner sent, never
+    from a form. Tables of their own, because create_all adds tables to a live database but never columns."""
+    __tablename__ = "whatsapp_links"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    phone: Mapped[str | None] = mapped_column(String(150), unique=True)  # see WhatsAppMessage.phone
+    linked_at: Mapped[datetime | None] = mapped_column(TS)
+    code_hash: Mapped[str | None] = mapped_column(String(64), unique=True)  # one-time code from the website
+    code_expires_at: Mapped[datetime | None] = mapped_column(TS)
+    choices: Mapped[list] = mapped_column(JSON, default=list)  # task ids behind "YES 1", "YES 2"
+
+
+class WhatsAppMessage(Base):
+    """Inbox and outbox. A message is saved before it is acted on, so a slow or interrupted request loses
+    nothing, and Meta repeating itself changes nothing. The text is erased once it has been dealt with."""
+    __tablename__ = "whatsapp_messages"
+    id: Mapped[str] = mapped_column(String(200), primary_key=True, default=new_id)  # incoming: Meta's id
+    direction: Mapped[str] = mapped_column(String(3))  # in | out
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # +91..., or Meta's id for someone whose WhatsApp username hides their number. Out: empty = whoever is linked
+    phone: Mapped[str | None] = mapped_column(String(150), index=True)
+    body: Mapped[str] = mapped_column(Text, default="")
+    notification_id: Mapped[str | None] = mapped_column(String(32), unique=True)  # out: worded from this update
+    # pending | running (safe to run again) | working (it has begun to act: never run again) | done | failed
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    claimed_at: Mapped[datetime | None] = mapped_column(TS)
+    created_at: Mapped[datetime] = mapped_column(TS, default=now, index=True)
+
+
 def make_engine(url: str = config.DATABASE_URL):
     if url.startswith("postgres://"):
         url = "postgresql+psycopg://" + url[len("postgres://"):]
