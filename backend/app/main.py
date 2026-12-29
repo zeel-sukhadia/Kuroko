@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session as DB
 from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
 
-from . import config, engine, insights, llm, sarvam, voice, whatsapp, worker
+from . import config, engine, insights, llm, sarvam, voice, worker
 from .db import (Approval, CallAttempt, Contact, Notification, PushSubscription, Session, SessionLocal, Task, User,
                  init_db, now)
 from .sarvam import LANGUAGES, ProviderError
@@ -331,7 +331,6 @@ def _trigger_planning(db: DB, task: Task, user: User, bg: BackgroundTasks | None
         try:
             engine.run_planning(db, task, user)
             db.commit()
-            whatsapp.deliver(db, user.id)
         except Exception:
             db.rollback()
             log.exception("planning failed for %s", task.id)
@@ -345,7 +344,6 @@ def _plan_in_background(task_id: str):
         try:
             engine.run_planning(db, task, db.get(User, task.user_id))
             db.commit()
-            whatsapp.deliver(db, task.user_id)
         except Exception:
             db.rollback()
             log.exception("planning failed for %s", task_id)  # worker retries stuck PLANNING tasks
@@ -368,7 +366,15 @@ def create_task(body: TaskIn, bg: BackgroundTasks, user: User = Depends(current_
         raise HTTPException(422, "Unsupported recipient language")
     if body.contact_phone and not engine.normalize_phone(body.contact_phone):
         raise HTTPException(422, "Phone number must be exactly 10 digits")
-    task = engine.create_task(db, user, body.request, requester_language, body.recipient_language)
+    task = Task(user_id=user.id, original_request=body.request.strip(), requester_language=requester_language,
+                recipient_language=body.recipient_language,
+                recipient_language_confirmed=bool(body.recipient_language), context_notes=[],
+                required_info=[], missing_inputs=[], risk_flags=[], approved_commitments=[], checkpoint={})
+    db.add(task)
+    db.flush()
+    engine.log(db, task, user.id, "created")
+    engine.track(db, user.id, "task_created", requester_language=requester_language,
+                 recipient_language=body.recipient_language)
     if body.contact_id or body.contact_phone or body.contact_name:
         engine.resolve_contact(db, task, body.contact_name, body.contact_phone, body.contact_id)
     engine.begin_planning(db, task)
@@ -383,7 +389,6 @@ def get_task(tid: str, bg: BackgroundTasks, user: User = Depends(current_user), 
     if engine.settle_live_call(db, task, user):  # a real call: has it ended, is its result overdue or unread?
         db.commit()
         _start_reading(bg, task)
-        _tell_whatsapp(bg, user.id)
     return task_out(task)
 
 
@@ -543,7 +548,6 @@ def _read_call(task_id: str):
         try:
             if task and engine.read_live_call(db, task, db.get(User, task.user_id)):
                 db.commit()
-                whatsapp.deliver(db, task.user_id)
         except Exception:
             db.rollback()
             log.exception("reading the call for %s failed", task_id)  # opening the task tries again
@@ -557,19 +561,6 @@ def _start_reading(bg: BackgroundTasks, task: Task):
         _read_call(task.id)
     else:
         bg.add_task(_read_call, task.id)
-
-
-def _deliver_whatsapp(user_id: str):
-    with SessionLocal() as db:
-        whatsapp.deliver(db, user_id)
-
-
-def _tell_whatsapp(bg: BackgroundTasks, user_id: str):
-    """Send what this request queued for the user's WhatsApp, without holding the request up where possible."""
-    if config.SYNC_PLANNING:
-        _deliver_whatsapp(user_id)
-    else:
-        bg.add_task(_deliver_whatsapp, user_id)
 
 
 @app.post("/api/voice/result/{call_id}/{signature}")
@@ -589,65 +580,6 @@ def voice_result(call_id: str, signature: str, bg: BackgroundTasks, payload: dic
     engine.live_result(db, task, db.get(User, task.user_id), call, payload)
     db.commit()
     _start_reading(bg, task)
-    _tell_whatsapp(bg, task.user_id)
-    return {"ok": True}
-
-
-# ---------------------------------------------------------------- WhatsApp (Meta Cloud API)
-
-@app.get("/api/whatsapp")
-def whatsapp_status(user: User = Depends(current_user), db: DB = Depends(get_db)):
-    return whatsapp.status(db, user)
-
-
-@app.post("/api/whatsapp/link")
-def whatsapp_link(user: User = Depends(current_user), db: DB = Depends(get_db)):
-    """A fresh one-time code, inside a link that opens WhatsApp with the message already typed."""
-    if not config.WHATSAPP_ON:
-        raise HTTPException(404, "WhatsApp isn't set up on this server")
-    if engine.is_guest(user):
-        raise HTTPException(403, "Create an account first: guests can't make real calls")
-    if not user.language:
-        raise HTTPException(422, "Choose your preferred language first")
-    out = whatsapp.start_link(db, user)
-    db.commit()
-    return out
-
-
-@app.delete("/api/whatsapp/link")
-def whatsapp_unlink(user: User = Depends(current_user), db: DB = Depends(get_db)):
-    whatsapp.unlink(db, user)
-    db.commit()
-    return whatsapp.status(db, user)
-
-
-@app.get("/api/whatsapp/webhook")
-def whatsapp_verify(request: Request):
-    """Meta checks the address once, when it is saved in their dashboard: repeat the challenge to prove it is ours."""
-    q = request.query_params
-    if not config.WHATSAPP_ON or q.get("hub.mode") != "subscribe" or not hmac.compare_digest(
-            q.get("hub.verify_token", "").encode(), config.WHATSAPP_VERIFY_TOKEN.encode()):
-        raise HTTPException(404, "Not found")
-    return Response(q.get("hub.challenge", ""), media_type="text/plain")
-
-
-async def _meta_payload(request: Request) -> dict:
-    """What Meta posted, once its signature proves it is from Meta. Anything else gets a 404."""
-    raw = await request.body()
-    if not config.WHATSAPP_ON or not whatsapp.signed_by_meta(raw, request.headers.get("X-Hub-Signature-256", "")):
-        raise HTTPException(404, "Not found")
-    return json.loads(raw)
-
-
-@app.post("/api/whatsapp/webhook")
-def whatsapp_webhook(bg: BackgroundTasks, payload: dict = Depends(_meta_payload), db: DB = Depends(get_db)):
-    """Messages arrived. The answer is never in this response: planning can take longer than Meta waits, so every
-    reply is sent as a message of its own. If Meta gives up and posts the same message again, it is ignored."""
-    for phone in whatsapp.receive(db, payload):
-        if config.SYNC_PLANNING:
-            whatsapp.run_inbox(phone)
-        else:
-            bg.add_task(whatsapp.run_inbox, phone)
     return {"ok": True}
 
 
@@ -806,7 +738,6 @@ def notifications(user: User = Depends(current_user), db: DB = Depends(get_db)):
     if config.JOBS_ON_REQUEST:  # no worker process on this host: this user's due redials and follow-ups run now
         try:
             worker.process_jobs(db, user_id=user.id)
-            whatsapp.deliver(db, user.id)
         except Exception:
             db.rollback()
             log.exception("running the due jobs of %s failed", user.id)

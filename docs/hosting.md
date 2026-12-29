@@ -83,7 +83,7 @@ Add these for the **Production** environment. Mark keys and the database address
 | Name | Value |
 |---|---|
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Push notifications. See the table above for how often they are sent on Vercel |
-| `PUBLIC_BASE_URL` | Needed for [WhatsApp](whatsapp.md); otherwise leave it out. With it Sarvam also pushes each call result to Kuroko, but that path has only been tested against a stand-in for Sarvam's service. Fetching the result, which is what runs without it, is the path a real call has used |
+| `PUBLIC_BASE_URL` | Leave it out. With it Sarvam also pushes each call result to Kuroko, but that path has only been tested against a stand-in for Sarvam's service. Fetching the result, which is what runs without it, is the path a real call has used |
 
 Then click **Deploy**. After you change a setting later, redeploy: a running deployment keeps the old values.
 

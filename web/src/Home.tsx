@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Contact, Me, Meta, TaskSummary, api } from "./api";
 import { ErrorNotice, Icon, PhoneInput, StateTag, VoiceButton, fmtTime, initials, useAction } from "./ui";
-import WhatsAppCard from "./WhatsApp";
 
 const EXAMPLES = [
   "Ask the plumber when he can come to fix the kitchen tap",
@@ -88,8 +87,6 @@ export default function Home({ me, meta }: { me: Me; meta: Meta }) {
             : "Kuroko still asks first for new numbers, payments, bookings and personal details."}</p>
         </div>
       </form>
-
-      {!me.guest && <WhatsAppCard me={me} untilLinked />}
 
       <section className="stack">
         <h2 className="h2">Your calls</h2>

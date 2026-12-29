@@ -75,16 +75,6 @@ def _telephony_mode() -> str:
 
 TELEPHONY_MODE = _telephony_mode()
 
-# WhatsApp through Meta's Cloud API (docs/whatsapp.md). Off unless every value is set. PUBLIC_BASE_URL is part of
-# it because Meta must be able to reach this backend.
-WHATSAPP_TOKEN = _env("WHATSAPP_TOKEN")                      # a system user's access token; the 1-day one also works
-WHATSAPP_PHONE_NUMBER_ID = _env("WHATSAPP_PHONE_NUMBER_ID")  # the id of Kuroko's number, not the number itself
-WHATSAPP_NUMBER = "+" + "".join(c for c in _env("WHATSAPP_NUMBER") if c.isdigit())  # the number people write to
-WHATSAPP_APP_SECRET = _env("WHATSAPP_APP_SECRET")            # Meta signs every message with it
-WHATSAPP_VERIFY_TOKEN = _env("WHATSAPP_VERIFY_TOKEN")        # any text of your own, repeated in Meta's dashboard
-WHATSAPP_ON = all([WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_NUMBER != "+", WHATSAPP_APP_SECRET,
-                   WHATSAPP_VERIFY_TOKEN, PUBLIC_BASE_URL])
-
 # Who may ring a real phone. A guest ("Try it now") always gets a rehearsal. A signed-up account gets
 # REAL_CALLS_PER_USER tasks that ring a real phone; after that its calls are rehearsals again. REAL_CALLS_PER_DAY
 # caps the real-call tasks started by everyone together in 24 hours, which bounds what a day can cost.

@@ -12,8 +12,8 @@ from datetime import timedelta
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session as DB
 
-from . import config, engine, whatsapp
-from .db import Job, Notification, PushSubscription, SessionLocal, Task, User, WhatsAppMessage, init_db, now
+from . import config, engine
+from .db import Job, Notification, PushSubscription, SessionLocal, Task, User, init_db, now
 from .sarvam import ProviderError
 
 log = logging.getLogger("worker")
@@ -123,7 +123,6 @@ def purge_expired(db: DB):
     cutoff = now() - timedelta(days=config.RETENTION_DAYS)
     db.execute(delete(Task).where(Task.state.in_(engine.TERMINAL), Task.updated_at < cutoff))
     db.execute(delete(Notification).where(Notification.created_at < cutoff))
-    db.execute(delete(WhatsAppMessage).where(WhatsAppMessage.created_at < cutoff))
     db.commit()
 
 
@@ -132,7 +131,6 @@ def tick(db: DB, purge: bool = False) -> dict:
     always-on process runs it from a scheduled request instead: POST /api/cron/tick."""
     jobs = process_jobs(db)
     recover_stuck_planning(db)
-    whatsapp.catch_up(db)
     push_notifications(db)
     if purge:
         purge_expired(db)

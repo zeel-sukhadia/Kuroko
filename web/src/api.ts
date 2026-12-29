@@ -128,10 +128,6 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 
 export interface LlmHealth { mode: string; model: string | null; model_available: boolean; detail: string | null; latency_ms?: number }
 
-/** Whether WhatsApp is set up on this server, and whether a number is connected to this account. */
-export interface WhatsApp { enabled: boolean; linked: boolean; phone: string | null; chat_url: string | null; test_number: boolean }
-export interface WhatsAppLink { link_url: string; expires_at: string }
-
 export const api = {
   meta: () => req<Meta>("GET", "/meta"),
   llmHealth: () => req<LlmHealth>("GET", "/llm/health"),
@@ -202,10 +198,6 @@ export const api = {
     req<{ text: string; english: string; audio_mp3_b64: string | null }>("POST", `/tasks/${id}/stand-in/reply`),
   /** Lines translated into `target` (Sarvam 105B, Mayura as the fallback), shown under the original as subtitles. */
   subtitles: (texts: string[], target: string) => req<{ subtitles: string[] }>("POST", "/subtitles", { texts, target }),
-
-  whatsapp: () => req<WhatsApp>("GET", "/whatsapp"),
-  whatsappLink: () => req<WhatsAppLink>("POST", "/whatsapp/link"),
-  whatsappUnlink: () => req<WhatsApp>("DELETE", "/whatsapp/link"),
 
   notifications: () => req<Notice[]>("GET", "/notifications"),
   markRead: () => req("POST", "/notifications/read"),
