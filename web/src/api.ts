@@ -76,6 +76,8 @@ export interface Timeline {
 }
 export interface Task extends TaskSummary {
   required_info: InfoItem[]; missing_inputs: string[]; risk_flags: string[]; pending_turn: boolean; report: CallReport | null;
+  /** What the person said or did beyond the planned questions, in English: "They booked 6:30 PM, token number 12". */
+  also: string[];
   /** phase is set on a real call only: "calling" (ringing or talking) or "reading" (ended, Kuroko reads it). */
   active_call: { id: string; mode: string; phase?: "calling" | "reading" | null } | null;
   /** The line this task's next call goes out on: a real phone ("sarvam") or a rehearsal, and why. */
@@ -198,7 +200,7 @@ export const api = {
   /** Rehearsal only: Sarvam 105B plays the person being called and returns their next line. */
   standInReply: (id: string) =>
     req<{ text: string; english: string; audio_mp3_b64: string | null }>("POST", `/tasks/${id}/stand-in/reply`),
-  /** Lines translated into `target` (Mayura), shown under the original as subtitles. */
+  /** Lines translated into `target` (Sarvam 105B, Mayura as the fallback), shown under the original as subtitles. */
   subtitles: (texts: string[], target: string) => req<{ subtitles: string[] }>("POST", "/subtitles", { texts, target }),
 
   whatsapp: () => req<WhatsApp>("GET", "/whatsapp"),

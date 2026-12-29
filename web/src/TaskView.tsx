@@ -205,6 +205,12 @@ function Facts({ task }: { task: Task }) {
           </li>
         ))}
       </ul>
+      {task.also?.length > 0 && (
+        <div className="also">
+          <span className="fact-status">They also said</span>
+          <ul>{task.also.map((said) => <li key={said}>{pretty(said)}</li>)}</ul>
+        </div>
+      )}
       {asked && <p className="hint">Confirmed means they said it clearly and Kuroko checked it back with them. Nothing is guessed.
         {task.required_info.some((f) => f.confidence != null) && " The percentage is how sure Sarvam Prism is that their words answer the question, not whether what they said is true."}</p>}
     </section>

@@ -305,6 +305,7 @@ def task_out(t: Task, full: bool = True) -> dict:
                               for i in t.required_info],
             "missing_inputs": t.missing_inputs, "risk_flags": t.risk_flags,
             "pending_turn": bool(t.checkpoint.get("pending_turn")), "report": engine.call_report(t),
+            "also": t.checkpoint.get("also") or [],
             "active_call": {"id": active.id, "mode": active.mode, "phase": engine.live_phase(t)} if active else None,
             "calls": [{"id": c.id, "mode": c.mode, "status": c.status, "created_at": c.created_at,
                        "ended_at": c.ended_at, "failure_reason": c.failure_reason} for c in t.calls],
@@ -700,11 +701,11 @@ class SubtitlesIn(BaseModel):
 
 @app.post("/api/subtitles")
 def subtitles(body: SubtitlesIn, user: User = Depends(current_user)):
-    """Subtitles in the requester's language for lines spoken in another one (Mayura). Text only, never spoken."""
+    """Subtitles in the requester's language for lines spoken in another one (Sarvam 105B, with Mayura as the
+    fallback). Text only, never spoken."""
     if body.target not in LANGUAGES:
         raise HTTPException(422, "Unsupported language")
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        return {"subtitles": list(pool.map(lambda t: sarvam.translate(t, body.target), body.texts))}
+    return {"subtitles": engine.subtitles(body.texts, body.target)}
 
 
 # ---------------------------------------------------------------- speech (Saaras / Bulbul)

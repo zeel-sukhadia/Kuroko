@@ -11,6 +11,19 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+def _indian_number(raw: str) -> str:
+    """A phone number as Sarvam wants it: +91 and ten digits. Hosts' settings pages are typed into by hand, so
+    quotes, spaces, dashes and a missing + or 91 are put right here. Anything else is left for Sarvam to refuse."""
+    digits = "".join(c for c in raw if c.isdigit())
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10:
+        return "+91" + digits
+    if len(digits) == 12 and digits.startswith("91"):
+        return "+" + digits
+    return raw.strip().strip("'\"").strip()
+
+
 DATABASE_URL = _env("DATABASE_URL", "sqlite:///./agent.db")
 SESSION_DAYS = int(_env("SESSION_DAYS", "14"))
 COOKIE_SECURE = _env("COOKIE_SECURE", "true" if os.environ.get("VERCEL") else "false").lower() == "true"
@@ -45,7 +58,7 @@ VOICE_WORKSPACE_ID = _env("SARVAM_VOICE_WORKSPACE_ID")
 VOICE_APP_ID = _env("SARVAM_VOICE_APP_ID")                       # the agent that speaks on the call
 VOICE_APP_VERSION = int(_env("SARVAM_VOICE_APP_VERSION", "0") or 0)  # its committed version
 VOICE_CONNECTION_ID = _env("SARVAM_VOICE_CONNECTION_ID")         # the phone connection (for example "Sarvam Vobiz")
-VOICE_NUMBER = _env("SARVAM_VOICE_NUMBER")                       # the number Kuroko calls from, as +91...
+VOICE_NUMBER = _indian_number(_env("SARVAM_VOICE_NUMBER"))       # the number Kuroko calls from, as +91...
 # Optional: the public address of this backend. With it Sarvam also pushes each result here the moment a call
 # ends; without it Kuroko fetches the result from Sarvam itself, which works from a laptop too.
 PUBLIC_BASE_URL = _env("PUBLIC_BASE_URL").rstrip("/")

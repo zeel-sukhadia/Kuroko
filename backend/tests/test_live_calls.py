@@ -143,7 +143,7 @@ def test_a_finished_call_is_read_scored_and_reported(db, user, fake, line, monke
     assert task.state == "COMPLETED" and task.calls[-1].status == "completed" and not engine.active_call(task)
     item = task.required_info[0]
     assert item["status"] == "estimate" and item["value"] == "about 20 minutes"  # Prism: approximate, not exact
-    assert item["confidence"] == 0.9 and item["evidence"] == "about 20 minutes"
+    assert item["confidence"] == 0.9 and item["evidence"] == "About twenty minutes."  # their words, not a retelling
     assert "THEM: About twenty minutes." in asked[0][0]["phone_call"]
     assert "7. ASSISTANT: So about twenty minutes" in fake.reviewed["transcript"]
     assert [t.speaker for t in task.turns] == ["agent", "recipient"] * 4
@@ -455,6 +455,24 @@ def test_the_request_to_sarvam_has_the_documented_shape(monkeypatch):
         voice.place("call1", "+919876543210", "gu-IN", {})
     assert not isinstance(e.value, voice.Unconfirmed)
 
+    def refused(details):  # the shape Sarvam's outbound API answers with (seen 29 Dec 2026)
+        Reply.json = lambda self: {"error": {"message": "(422) Invalid Parameter", "type": "invalid_parameter",
+                                             "code": 422, "data": {"details": details}}}
+        with pytest.raises(voice.ProviderError) as e:
+            voice.place("call1", "+919876543210", "gu-IN", {})
+        return e.value.message
+    assert refused("app_config.app_version: Input should be greater than or equal to 1") == \
+        "HTTP 422: app_config.app_version: Input should be greater than or equal to 1"
+    said = refused("app_config.connection_config.agent_phone_number: Invalid phone number format: `918040000000`")
+    assert "SARVAM_VOICE_NUMBER" in said and "918040000000" in said
+    assert "the number to call" in refused("user_config.user_phone_number: Invalid phone number format: `+911`")
+    Reply.json = lambda self: {"error": {"message": "(422) Invalid Parameter"}}
+    with pytest.raises(voice.ProviderError, match=r"HTTP 422: \(422\) Invalid Parameter"):
+        voice.place("call1", "+919876543210", "gu-IN", {})
+    Reply.json = lambda self: ["not", "an", "object"]
+    with pytest.raises(voice.ProviderError, match=r"^sarvam-voice.*HTTP 422$|HTTP 422$"):
+        voice.place("call1", "+919876543210", "gu-IN", {})
+
     def timeout(url, **kw):
         raise httpx.ReadTimeout("slow")
     monkeypatch.setattr(httpx, "post", timeout)
@@ -544,6 +562,14 @@ def test_every_kuroko_language_can_start_a_call():
     assert set(voice.LANGUAGE_NAMES) == set(LANGUAGES)
 
 
+def test_the_calling_number_is_put_right_however_it_was_typed():
+    for typed in ("+918040000000", "918040000000", "8040000000", "+91 80400 00000", '"+918040000000"',
+                  "+91-8040-000000", "08040000000", " +918040000000 "):
+        assert config._indian_number(typed) == "+918040000000", typed
+    assert config._indian_number("") == ""
+    assert config._indian_number("+14155550100") == "+14155550100"  # not Indian: left for Sarvam to judge
+
+
 def test_the_line_is_real_only_when_every_setting_is_there(monkeypatch):
     names = ["VOICE_API_KEY", "VOICE_ORG_ID", "VOICE_WORKSPACE_ID", "VOICE_APP_ID", "VOICE_CONNECTION_ID",
              "VOICE_NUMBER"]
@@ -622,3 +648,136 @@ def test_the_result_address_does_not_exist_without_a_phone_line(client, fake, li
     cid = t["calls"][0]["id"]
     monkeypatch.setattr(config, "TELEPHONY_MODE", "simulated")
     assert client.post(f"/api/voice/result/{cid}/{voice.signature(cid)}", json=connected()).status_code == 404
+
+
+# ---- the report says what happened on the call (the real call of 29 December 2026, shortened)
+
+BOOKED = [
+    {"role": "agent", "text": "નમસ્તે, હું Zeel વતી બોલતી એક AI સહાયક છું. શું અત્યારે વાત થઈ શકે?", "language": "Gujarati"},
+    {"role": "user", "text": "<uh>, <uh>, and AI, all right.", "language": "UNKNOWN"},
+    {"role": "agent", "text": "Are there any appointment slots available tomorrow evening?", "language": "English"},
+    {"role": "user", "text": "I can't say right now. It depends on the doctor's availability.", "language": "UNKNOWN"},
+    {"role": "agent", "text": "Could you check if there is any slot for tomorrow evening?", "language": "English"},
+    {"role": "user", "text": "<uh> Let me check. <uh> Yes, the doctor is in <uh> till 8 p.m. tomorrow.", "language": "UNKNOWN"},
+    {"role": "agent", "text": "What specific times are available tomorrow evening?", "language": "English"},
+    {"role": "user", "text": "Right now I have 6:30 and 7:15.", "language": "UNKNOWN"},
+    {"role": "agent", "text": "Got it. And how can one book one of these slots?", "language": "English"},
+    {"role": "user", "text": "I'm writing it in the register right now. Zeel tomorrow 6:30 p.m. it's booked. "
+                             "The token number is 12 and please come 10 minutes early.", "language": "UNKNOWN"},
+    {"role": "agent", "text": "So 6:30 PM tomorrow, token number 12, ten minutes early. Is that correct?", "language": "English"},
+    {"role": "user", "text": "Yes, all correct.", "language": "UNKNOWN"},
+    {"role": "agent", "text": "Thank you. Have a great day!", "language": "English"},
+]
+SLOT, TIMES, HOW = "slot_available", "slot_times", "how_to_book"
+
+
+def clinic(db, user, fake):
+    fake.plan = {**fake.plan, "recipient_language": "gu-IN", "required_information": [
+        {"key": SLOT, "description": "whether an appointment is available tomorrow evening"},
+        {"key": TIMES, "description": "at what times an appointment is available"},
+        {"key": HOW, "description": "how to book the appointment"}]}
+    return ringing(db, user, fake)
+
+
+def test_the_report_of_a_real_call_says_what_happened_on_it(db, user, fake, line, monkeypatch):
+    task = clinic(db, user, fake)
+    checked = []
+
+    def prism(state, questions):  # scores no answers here; for the notes it finds two of the four in their lines
+        if "n0" not in questions:
+            return {}
+        checked.append((state, questions))
+        return {"n0": {"noul": 0.97}, "n1": {"noul": 0.96}, "n2": {"noul": 0.02}}
+    monkeypatch.setattr(engine.sarvam, "decide", prism)
+    fake.outcomes.append({"done": "They booked 6:30 PM tomorrow for Zeel, token number 12.",
+                          "to_know": ["Come 10 minutes early", "Token number is 12", "Bring an identity card", 5]})
+    fake.reviews.append(review(
+        heard(SLOT, "confirmed", "Yes: 6:30 PM and 7:15 PM", line=8, evidence="Right now I have 6:6:30 and 7:15."),
+        heard(TIMES, "confirmed", "6:30 PM and 7:15 PM", line=8, evidence="I have 6:30 and 7:15"),
+        heard(HOW, "confirmed", "Booked on this call: 6:30 PM tomorrow, token 12", line=10),
+        asks=[{"line": 1, "key": TIMES}, {"line": 3, "key": SLOT}, {"line": 5, "key": SLOT}, {"line": 7, "key": TIMES},
+              {"line": 9, "key": HOW}, {"line": 11, "key": HOW}, {"line": 7, "key": "slot_time"}, "junk"],
+        asked_again=[7], read_back=11, signals={"readback_confirmed": True}))
+    result(db, task, user, connected(BOOKED, duration=96.0, language_name="Gujarati",
+                                     final_agent_variables={"spoken_language": "English"}))
+    assert task.state == "COMPLETED"
+
+    # the sounds of a pause are not words
+    assert task.turns[1].text == "and AI, all right." and "<uh>" not in "".join(t.text for t in task.turns)
+    # asked again: the second question about the same thing (line 5), not the one the model listed (line 7)
+    assert [t.intent for t in task.turns if t.speaker == "agent"] == ["open", "ask", "clarify", "ask", "ask", "verify", "ask"]
+    # What they did and said beyond the questions is kept. The token is not repeated, and the identity card,
+    # which Prism does not find in their lines, is dropped.
+    assert task.checkpoint["also"] == ["They booked 6:30 PM tomorrow for Zeel, token number 12.", "Come 10 minutes early"]
+    assert list(checked[0][1]) == ["n0", "n1", "n2"] and "Bring an identity card" in checked[0][1]["n2"]["instructions"]
+    assert "THEM: Yes, all correct." in checked[0][0]["phone_call"]
+    assert any(e.kind == "outcome_dropped" and e.detail["notes"] == ["Bring an identity card"] for e in task.events)
+    told = fake.summary_facts[-1]
+    assert told["also_said"] == task.checkpoint["also"] and told["approximate"] == [] and told["not_answered"] == []
+    assert [f["value"] for f in told["confirmed"]] == ["Yes: 6:30 PM and 7:15 PM", "6:30 PM and 7:15 PM",
+                                                      "Booked on this call: 6:30 PM tomorrow, token 12"]
+    # a quote that is not in their line is replaced by the line; one that is in it stays as it is
+    quotes = {i["key"]: i["evidence"] for i in task.required_info}
+    assert quotes[SLOT] == "Right now I have 6:30 and 7:15." and quotes[TIMES] == "I have 6:30 and 7:15"
+
+    r = engine.call_report(task)
+    assert r["asked_again"] == 1 and r["read_back"] is True
+    assert r["language"] == {"start": "gu-IN", "end": "en-IN"}  # it opened in Gujarati and they answered in English
+    marks = r["timeline"]["marks"]
+    assert [m["kind"] for m in marks].count("language") == 1 and [m["kind"] for m in marks].count("asked_again") == 1
+    switch = next(m for m in marks if m["kind"] == "language")
+    assert switch["turn"] == task.turns[1].id and switch["note"] == "English" and 0 < switch["at"] < 96
+
+
+def test_which_lines_asked_again():
+    from types import SimpleNamespace as Turn
+    talk = [Turn(speaker=s) for s in ("agent", "recipient") * 5]   # assistant lines: 1 3 5 7 9
+    keys = {"a", "b"}
+
+    def again(**kw):
+        return engine._asked_again(engine.CallReview.model_validate(kw), talk, keys)
+    asks = [{"line": 3, "key": "a"}, {"line": 5, "key": "a"}, {"line": 5, "key": "b"}, {"line": 7, "key": "b"}]
+    assert again(asks=asks) == {7}               # line 5 also asks something new, so it is not a repeat
+    assert again(asks=asks, read_back=7) == set()  # reading the answers back is not asking again
+    assert again(asks=[{"line": 1, "key": "a"}, {"line": 3, "key": "a"}]) == set()  # the opening line is no question
+    assert again(asks=[{"line": 3, "key": "zzz"}, {"line": 4, "key": "a"}], asked_again=[5, 4, "x"]) == {5}  # fallback
+    twice = [{"line": 3, "key": "a"}, {"line": 5, "key": "a"}, {"line": 9, "key": "a"}]
+    answer = [{"key": "a", "status": "confirmed", "value": "yes", "line": 8}]
+    assert again(asks=twice, updates=answer) == {5}  # line 9 comes after the answer: a new question, not a repeat
+    assert again(asks=twice, updates=[{**answer[0], "status": "uncertain"}]) == {5, 9}  # never answered: still pressing
+    schema = engine.review_schema(["a", "b"])
+    assert [x.key for x in schema.model_validate(
+        {"asks": asks + [{"line": 9, "key": "c"}, {"key": "a"}, {"line": 9, "key": None}]}).asks] == \
+        ["a", "a", "b", "b"]                     # a misspelt key, no key or a missing line is dropped, not an error
+
+
+def test_what_they_did_is_kept_when_prism_cannot_check_it_and_lost_quietly_when_the_model_fails(db, user, fake, line):
+    task = clinic(db, user, fake)
+    fake.outcomes.append({"done": "They booked 6:30 PM tomorrow for Zeel.", "to_know": []})
+    fake.reviews.append(review(heard(TIMES, "confirmed", "6:30 PM and 7:15 PM", line=8)))
+    result(db, task, user, connected(BOOKED))  # no Prism in the tests: the note stays, as an unscored answer does
+    assert task.state == "COMPLETED" and task.checkpoint["also"] == ["They booked 6:30 PM tomorrow for Zeel."]
+    assert any(e.kind == "outcome_unchecked" for e in task.events)
+
+    def no_model(system, user_text, schema):
+        raise engine.ProviderError("sarvam-105b", "request timed out", retryable=True)
+    real = engine.llm.ask_json
+    engine.llm.ask_json = no_model
+    try:
+        assert engine._outcome(db, task, user, list(task.turns)) == []  # the report is written without it
+    finally:
+        engine.llm.ask_json = real
+
+
+def test_a_change_of_language_on_a_rehearsal_is_still_marked_where_it_happened(db, user, fake):
+    task = make_task(db, user)
+    plan(db, task, user)
+    call = engine.active_call(task)
+    assert call and call.mode == "simulated"
+    fake.analyses.append({"updates": [{"key": ARRIVAL, "status": "estimate", "value": "about 20 minutes"}],
+                          "also": ["Bus is at platform 4", 7, ""]})
+    engine.recipient_says(db, task, user, call.id, "लगभग बीस मिनट में पहुँचेगी, प्लेटफ़ॉर्म चार पर", "k" * 12)
+    db.commit()
+    assert task.checkpoint["also"] == ["Bus is at platform 4"]
+    assert "They also said: Bus is at platform 4." in engine.fallback_summary(task)
+    assert engine.call_report(task) is None or engine.call_report(task)["language"]["start"] == "ta-IN"

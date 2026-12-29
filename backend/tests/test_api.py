@@ -63,6 +63,29 @@ def test_subtitles_keep_their_order_and_use_the_requested_language(client, monke
     assert client.post("/api/subtitles", json={"texts": ["ek"], "target": "xx-XX"}).status_code == 422
 
 
+def test_subtitles_are_translated_together_and_fall_back_line_by_line(monkeypatch):
+    from app import engine, llm
+    monkeypatch.setattr(sarvam, "translate", lambda t, target: f"mayura:{t}")
+    asked = []
+
+    def together(system, user, schema):
+        asked.append((system, user))
+        return schema(lines=reply)
+    monkeypatch.setattr(llm, "ask_json", together)
+    reply = ["એક", "બે"]
+    assert engine.subtitles(["one", "two"], "gu-IN") == ["એક", "બે"]  # one request, each line read with the others
+    assert len(asked) == 1 and "Gujarati" in asked[0][0] and '"one", "two"' in asked[0][1]
+    reply = ["એક"]  # a line went missing: never guess which subtitle belongs to which line
+    assert engine.subtitles(["one", "two"], "gu-IN") == ["mayura:one", "mayura:two"]
+    reply = ["એક", " "]
+    assert engine.subtitles(["one", "two"], "gu-IN") == ["mayura:one", "mayura:two"]
+
+    def down(system, user, schema):
+        raise llm.ProviderError("sarvam-105b", "request timed out", retryable=True)
+    monkeypatch.setattr(llm, "ask_json", down)
+    assert engine.subtitles(["one"], "gu-IN") == ["mayura:one"]
+
+
 def test_guest_can_try_without_signing_up(client, fake):
     from app.main import app
     r = client.post("/api/auth/guest")

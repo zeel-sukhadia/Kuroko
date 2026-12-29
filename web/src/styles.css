@@ -364,6 +364,8 @@ select.input option { background: var(--panel); color: var(--text); }
 .fact-q { font-size: 14.5px; color: var(--muted); }
 .fact-a { font: 700 19px/1.3 var(--display); overflow-wrap: anywhere; }
 .fact-quote { font-size: 14px; font-style: italic; color: var(--muted); }
+.also { display: grid; gap: 4px; }
+.also ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; font-weight: 600; }
 .fact[data-status="confirmed"] { border-left-color: var(--moegi); }
 .fact[data-status="confirmed"] .fact-status { color: var(--moegi-text); }
 .fact[data-status="estimate"] { border-left-color: var(--gold); }

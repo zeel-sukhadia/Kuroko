@@ -131,6 +131,7 @@ Call your own phone first. Numbers on the Do Not Disturb registry may be refused
 
 - The conversation is not shown live. The transcript and report appear when the call ends.
 - A fetched transcript is in the language that was spoken; a pushed one is in English. Kuroko labels it and adds subtitles in your language.
+- The report is read from the transcript after the call. Besides the answers to your questions it keeps what the person did or said beyond them ("They booked 6:30 PM tomorrow, token number 12") and puts that in the summary. "Asked again" is counted from which question each line asked, and a change of language is marked on the line where it happened.
 - Sarvam sends no time for each line, so the positions on the call timeline are estimated from how much was said. The total call time is exact.
 - A ringing call cannot be hung up from the app. Cancelling the task stops Kuroko from using the result; the agent's max call length ends the call itself.
 - During the call, asking again after a vague answer is done by Sarvam's agent from the instructions above, not by Kuroko's own engine. Kuroko's Prism scoring still runs on the finished call.

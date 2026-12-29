@@ -143,8 +143,9 @@ class MockLLM:
         return {"text": f"{MOCK_TAG} {p['instruction']}"[:800]}
 
     def _summary(self, p: dict) -> dict:
-        facts = "; ".join(f"{f['description']}: {f.get('value') or '-'} ({f.get('status') or 'not asked'})"
-                          for f in p["facts"])
+        facts = "; ".join(f"{f['description']}: {f.get('value') or '-'} ({kind.replace('_', ' ')})"
+                          for kind in ("confirmed", "approximate", "not_answered") for f in p.get(kind) or [])
+        facts += "".join(f"; also said: {said}" for said in p.get("also_said") or [])
         return {"summary": f"{MOCK_TAG} Practice call. {facts}"[:2000]}
 
     def _analysis(self, p: dict) -> dict:
