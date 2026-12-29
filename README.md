@@ -24,7 +24,7 @@ Kuroko is for the phone call you keep putting off: the plumber, the clinic, the 
 | **Real phone calls** | Through Sarvam Voice Agents. One real call has been run end to end, in Gujarati. Without a phone line, every call is a clearly labelled rehearsal |
 | **Tests** | 150 automated tests, all offline |
 
-**Contents:** [Sarvam products used](#sarvam-products-used) · [Languages](#languages) · [The app](#the-app) · [Setup](#setup) · [Try a call](#try-a-call-rehearsal) · [Architecture](#architecture) · [Testing](#testing) · [Status and known limitations](#status-and-known-limitations)
+**Contents:** [Sarvam products used](#sarvam-products-used) · [Languages](#languages) · [The app](#the-app) · [Setup](#setup) · [Try a call](#try-a-call-rehearsal) · [Architecture](#architecture) · [Testing](#testing) · [Status and known limitations](#status-and-known-limitations) · [What's next](#whats-next)
 
 **Why the name?** In Japanese theatre, a *kuroko* (黒子) is the stagehand dressed in black who makes the show work without being noticed. Kuroko does the same for your phone calls, and the app borrows its look from that stage: the three-coloured kabuki curtain, a red seal on a finished report.
 
@@ -703,3 +703,11 @@ For a hands-free recording, choose **AI stand-in** before you tap **Call now**. 
 - **Phone numbers:** only Indian numbers (10 digits, normalized to `+91…`).
 - **PostgreSQL:** the test suite passes on PostgreSQL 16 and a full rehearsal call has been run on it, on a local server. The live link runs on a hosted PostgreSQL (Neon).
 - **Native app:** not started. React Native comes after the web version is stable.
+
+---
+
+## What's next
+
+Planned, not built yet:
+
+- **Kuroko on WhatsApp:** ask for a call by text or voice note, approve it and get the answer, all in a WhatsApp chat. No new app to install: it would work in the chat app most people in India already use.
