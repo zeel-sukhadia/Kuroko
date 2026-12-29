@@ -54,12 +54,23 @@ def _error_message(r: httpx.Response) -> str:
     if r.status_code == 429:
         return "too many calls at once for this Sarvam plan"
     try:
-        detail = r.json().get("detail")
-    except (ValueError, AttributeError):
-        detail = None
+        body = r.json()
+    except ValueError:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    # Sarvam answers {"error": {"message", "data": {"details"}}}; "detail" is the shape of its older replies.
+    error = body.get("error") if isinstance(body.get("error"), dict) else {}
+    data = error.get("data") if isinstance(error.get("data"), dict) else {}
+    detail = data.get("details") or body.get("detail") or error.get("message")
     if isinstance(detail, list) and detail and isinstance(detail[0], dict):
         detail = "; ".join(f"{'.'.join(str(p) for p in d.get('loc', []))}: {d.get('msg')}" for d in detail[:3])
-    return f"HTTP {r.status_code}" + (f": {str(detail)[:300]}" if detail else "")
+    detail = str(detail)[:300] if detail else ""
+    if "agent_phone_number" in detail:
+        return ("Sarvam did not accept the number Kuroko calls from. Write SARVAM_VOICE_NUMBER as +91 and the "
+                f"ten digits ({detail})")
+    if "user_phone_number" in detail:
+        return f"Sarvam did not accept the number to call. Check it is right ({detail})"
+    return f"HTTP {r.status_code}" + (f": {detail}" if detail else "")
 
 
 def place(call_id: str, phone: str, language: str | None, variables: dict, opening: str | None = None) -> str:

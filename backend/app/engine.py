@@ -7,8 +7,9 @@ deterministic rules. No domain-specific logic: tasks are goals + required_inform
 import hashlib
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, create_model, field_validator
@@ -189,23 +190,63 @@ class Analysis(BaseModel):
     recipient_question: str | None = None
     promise: str | None = None        # something they will do later, e.g. "deliver by 5 PM"
     promised_at: str | None = None    # ISO time of the promise
+    also: list[str] = Field(default_factory=list)  # what else they said that the requester must know
+
+    @field_validator("also", mode="before")
+    @classmethod
+    def _also(cls, v):
+        return [x for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
 
 
 class Heard(Update):
     line: int | None = None           # the numbered transcript line of theirs that gave this answer
 
 
+class Asked(BaseModel):
+    line: int                         # an assistant line that asks a question
+    key: str | None = None            # the required item that question is about; None: about something else
+
+
 class CallReview(Analysis):
     """Analysis of a whole finished call (a real one, read from its transcript) instead of one reply."""
     updates: list[Heard] = Field(default_factory=list)
+    asks: list[Asked] = Field(default_factory=list)       # which item each of the assistant's questions was about
     asked_again: list[int] = Field(default_factory=list)  # assistant lines that asked again after a vague answer
     read_back: int | None = None      # the assistant line that read the answers back to check them
+    item_keys: ClassVar[frozenset | None] = None          # set by review_schema: the keys of this task's items
+
+    # A stray entry in one of the lists must not cost the whole reading of the call, so they are dropped here.
+    @field_validator("asks", mode="before")
+    @classmethod
+    def _asks(cls, v):
+        v = [x for x in v if isinstance(x, dict) and isinstance(x.get("line"), int)] if isinstance(v, list) else []
+        return v if cls.item_keys is None else [x for x in v if x.get("key") in cls.item_keys]
+
+    @field_validator("asked_again", mode="before")
+    @classmethod
+    def _numbers(cls, v):
+        return [x for x in v if isinstance(x, int)] if isinstance(v, list) else []
 
 
 def review_schema(keys: list[str]) -> type[CallReview]:
     """CallReview whose updates can only name this task's items, so the model cannot misspell a key."""
     heard = create_model("Heard", __base__=Heard, key=(Literal[tuple(keys)], ...))
-    return create_model("CallReview", __base__=CallReview, updates=(list[heard], Field(default_factory=list)))
+    asked = create_model("Asked", __base__=Asked, key=(Literal[tuple(keys)] | None, None))
+    model = create_model("CallReview", __base__=CallReview, updates=(list[heard], Field(default_factory=list)),
+                         asks=(list[asked], Field(default_factory=list)))
+    model.item_keys = frozenset(keys)
+    return model
+
+
+class Outcome(BaseModel):
+    """What the person did or said on a real call beyond the planned questions."""
+    done: str | None = None           # what they did for the requester during the call ("They booked 6:30 PM")
+    to_know: list[str] = Field(default_factory=list)  # what else the requester has to act on
+
+    @field_validator("to_know", mode="before")
+    @classmethod
+    def _phrases(cls, v):
+        return [x for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
 
 
 class Utterance(BaseModel):
@@ -255,6 +296,20 @@ def in_quiet_hours(user: User, at: datetime | None = None) -> bool:
 
 def _facts(task: Task) -> list[dict]:
     return [{k: i.get(k) for k in ("key", "description", "status", "value")} for i in task.required_info]
+
+
+ALSO_LIMIT = 6
+
+
+def _remember_also(task: Task, said: list[str]):
+    """Keep what they told Kuroko beyond the planned questions ("it's booked, token 12"), for the report."""
+    kept = list(task.checkpoint.get("also") or [])
+    for text in said:
+        text = " ".join(text.split())[:240]
+        if text and text.lower() not in {k.lower() for k in kept}:
+            kept.append(text)
+    if kept != (task.checkpoint.get("also") or []):
+        task.checkpoint = {**task.checkpoint, "also": kept[-ALSO_LIMIT:]}
 
 
 def _transcript(task: Task, call_id: str | None = None, limit: int = 16) -> str:
@@ -772,11 +827,12 @@ ANALYZE_SYSTEM = """You judge the latest reply in a phone call made by an AI ass
 {"updates": [{"key", "status", "value", "evidence", "contradicts_previous"}], "signals": {"stop_requested",
 "do_not_call", "not_convenient", "callback_at", "wrong_person", "cannot_help", "unsupported_language",
 "readback_confirmed", "commitment_requested"}, "recipient_language", "recipient_question", "promise",
-"promised_at"}.
+"promised_at", "also"}.
 updates: one per required item the latest reply addresses. status: "confirmed" = specific and definite and
 satisfies the item's description; "estimate" = specific but approximate ("about 20 minutes");
 "uncertain" = vague, evasive or insufficient for the description (e.g. "nearby" when a time is needed);
-"refused" = they will not or cannot answer this item. value: the normalized answer in English with units.
+"refused" = they will not or cannot answer this item. value: the answer in English with units, keeping every
+specific they gave for it (which time or slot, a token or reference number, a name, an amount).
 evidence: their exact words (short). contradicts_previous: true if it conflicts with a known value.
 Never invent answers; omit items not addressed. One exception: when the latest reply makes another item
 impossible to ask (nothing is free, so there are no free times to name and nothing to book), also update that
@@ -788,7 +844,10 @@ callback_at / promised_at: absolute ISO-8601 with UTC offset (convert relative t
 recipient_language: a code from %s only if they ask to switch or clearly speak another one, else null.
 recipient_question: a question they asked us, else null. promise: one short English sentence for something
 they commit to do AFTER this call (come, deliver, call back, send), using the most specific time they have
-given; state it again whenever they change that time; null when the latest reply commits to nothing."""
+given; state it again whenever they change that time; null when the latest reply commits to nothing.
+also: short English phrases for anything else in the latest reply that the requester must know and that no
+value above holds: something they did during the call ("booked the 6:30 PM slot"), a number or name to quote
+("token number 12"), what to bring, when to come. Only what they said. [] if there is nothing."""
 
 
 def detect_language(text: str) -> str | None:
@@ -804,9 +863,11 @@ def detect_language(text: str) -> str | None:
         return None  # detection is a nicety; the call carries on in the current language
 
 
-def _switch_language(db: DB, task: Task, code: str, how: str):
+def _switch_language(db: DB, task: Task, code: str, how: str, turn: str | None = None):
+    """`turn`: the line where the call changed language, when that is only learned after the call (a real call)."""
     if code != task.recipient_language:
-        log(db, task, "agent", "language_switched", frm=task.recipient_language, to=code, how=how)
+        log(db, task, "agent", "language_switched", frm=task.recipient_language, to=code, how=how,
+            **({"turn": turn} if turn else {}))
         task.recipient_language = code
         task.checkpoint = {**task.checkpoint, "language_switched": True}
     task.recipient_language_confirmed = True
@@ -945,6 +1006,7 @@ def score_answers(db: DB, task: Task, call: CallAttempt, a: Analysis, reply: str
 
 
 def _apply(db: DB, task: Task, user: User, call: CallAttempt, a: Analysis):
+    _remember_also(task, a.also)
     items = {i["key"]: dict(i) for i in task.required_info}
     changed = False
     fresh = set()  # keys this reply actually said something about, as opposed to answers restated from earlier
@@ -1113,9 +1175,17 @@ def _schedule_follow_up(db, task):
 
 
 SUMMARY_SYSTEM = """Summarize a phone task's outcome for the requester in %s. 2-5 short sentences.
-Clearly separate confirmed facts, estimates (say they are approximate) and anything unanswered.
-Call a fact approximate only when its status is "estimate"; state a "confirmed" fact plainly.
-Say nothing about a kind that has no facts in it (never "there were no estimates").
+You are the assistant that made the call and you write to the requester. "I" is you, the assistant: you asked and
+you found out. The person you called did everything else: THEY booked, THEY noted it down, THEY gave the token
+number; never write that you did those. What they arranged belongs to the requester: "your appointment", "your
+token number is 12", "come 10 minutes early". A time is booked only if they said they booked it; times that are
+merely free are free, not booked.
+The facts come in three lists. "confirmed": state each one plainly, with every detail in its value, and never
+call it approximate. "approximate": say it is approximate. "not_answered": say it was not answered.
+Say nothing about a list that is empty (never "there were no estimates").
+"also_said" holds other things the person told the assistant (that they booked it, a token number, when to come).
+Put every one of them in the summary: the requester acts on them. If they did something during the call, such as
+booking a slot, say so clearly and say which one. Say each thing once.
 Never claim more than the facts show. When follow_up is null, say nothing at all about a follow-up.
 Lead with what was learned.%s Write dates and times the way people say them, never as ISO strings. Return ONLY JSON: {"summary": "..."}"""
 REHEARSAL_NOTE = (" This was a rehearsal call (no real phone line is connected yet): say so in one short clause\n"
@@ -1130,8 +1200,16 @@ def _rehearsed(task: Task) -> bool:
 def _summarize(db: DB, task: Task, user: User):
     try:
         system = SUMMARY_SYSTEM % (lang_name(task.requester_language), REHEARSAL_NOTE if _rehearsed(task) else "")
+        facts = [f for f in _facts(task) if f["status"] != "skipped"]
+
+        def of(*statuses, others=False):
+            return [{"description": f["description"], "value": f["value"]} for f in facts
+                    if (f["status"] in statuses) != others]
         task.result_summary = llm.ask_json(system + gender_rule(task.requester_language), json.dumps({
-            "goal": task.goal, "facts": [f for f in _facts(task) if f["status"] != "skipped"],
+            "goal": task.goal, "requester": user.display_name, "person_called": task.contact_name,
+            "confirmed": of("confirmed"), "approximate": of("estimate"),
+            "not_answered": of("confirmed", "estimate", others=True),
+            "also_said": task.checkpoint.get("also") or [],
             "follow_up": task.follow_up_reason,
             "follow_up_at_local": task.follow_up_at.astimezone(ZoneInfo(user.timezone)).isoformat(timespec="minutes")
             if task.follow_up_at else None,
@@ -1161,9 +1239,11 @@ def call_report(task: Task) -> dict | None:
     if any(t.intent == "verify" for t in agent):
         read_back = any(e.kind == "turn_analyzed" and (e.detail.get("signals") or {}).get("readback_confirmed")
                         for e in task.events)
-    # A real call's transcript reaches Kuroko in English, so its lines say nothing about the language spoken.
+    # A real call's transcript can reach Kuroko in English, so its lines do not say which language was spoken.
+    # A change of language during a call is recorded as an event, on rehearsals and on real calls alike.
     rehearsed = {c.id for c in task.calls if c.mode == "simulated"}
     spoken = [t.language for t in task.turns if t.language and t.call_id in rehearsed]
+    switched = [e.detail.get("frm") for e in task.events if e.kind == "language_switched" and e.detail.get("frm")]
     return {
         "mode": ended[-1].mode,
         "calls": len(task.calls), "connected": len(connected), "last_status": ended[-1].status,
@@ -1177,7 +1257,8 @@ def call_report(task: Task) -> dict | None:
         "confidence": _average([i.get("confidence") for i in task.required_info
                                 if i["status"] in ("confirmed", "estimate")]),
         "lines": {"kuroko": len(agent), "them": len(task.turns) - len(agent)},
-        "language": {"start": spoken[0] if spoken else task.recipient_language, "end": task.recipient_language},
+        "language": {"start": switched[0] if switched else spoken[0] if spoken else task.recipient_language,
+                     "end": task.recipient_language},
         "timeline": call_timeline(task),
     }
 
@@ -1227,10 +1308,17 @@ def call_timeline(task: Task) -> dict | None:
                if g["status"] in ("confirmed", "estimate") and g.get("value")]
         if got:
             marks.append({"kind": "answer", "at": at(t.created_at), "turn": t.id, "note": "; ".join(got)})
+    by_id = {t.id: t for t in turns}
     for e in task.events:
-        if e.kind == "language_switched" and call.created_at <= e.created_at <= call.ended_at:
+        if e.kind != "language_switched":
+            continue
+        heard, when = by_id.get(e.detail.get("turn")), e.created_at
+        if heard:  # a real call: the change is only read from the transcript afterwards, so the event names its line
+            when = heard.created_at
+        elif call.created_at <= e.created_at <= call.ended_at:
             heard = next((t for t in turns if t.created_at >= e.created_at), turns[-1])
-            marks.append({"kind": "language", "at": at(e.created_at), "turn": heard.id,
+        if heard:
+            marks.append({"kind": "language", "at": at(when), "turn": heard.id,
                           "note": LANGUAGES.get(e.detail.get("to"), e.detail.get("to"))})
     # estimated: a real call comes back without a time for each line, so they are spread by how much was said
     return {"call_id": call.id, "seconds": round(total, 1), "parts": parts,
@@ -1244,7 +1332,37 @@ def fallback_summary(task: Task) -> str:
         label = {"confirmed": "Confirmed", "estimate": "Estimate", "refused": "Refused",
                  "unanswered": "Not answered", "uncertain": "Unclear", "skipped": "Not needed"}.get(i["status"], "Not asked yet")
         parts.append(f"{i['description']}: {label}" + (f" — {i['value']}" if i.get("value") else "") + ". ")
+    if task.checkpoint.get("also"):
+        parts.append("They also said: " + "; ".join(task.checkpoint["also"]) + ".")
     return "".join(parts).strip()
+
+
+SUBTITLE_SYSTEM = """You write subtitles for a phone call. Translate every line into natural, everyday %s, the way
+a person would say it. The lines are in the order they were spoken, so use the others to understand each one.
+Keep names, times and numbers exactly as they are. Never add or drop meaning, and never answer a line.
+Return ONLY JSON: {"lines": ["..."]} with exactly one translation for each line, in the same order."""
+
+
+class Subtitles(BaseModel):
+    lines: list[str]
+
+
+def subtitles(texts: list[str], target: str) -> list[str]:
+    """Lines of a call in the requester's language, for reading only.
+
+    Sarvam 105B translates them together, so each line is read in the light of the others: on its own, "Right
+    now I have 6:30 and 7:15" was turned into "I am at 6:30 and 7:15". If it cannot, or returns the wrong number
+    of lines, Mayura translates them one by one."""
+    if config.LLM_MODE != "mock":
+        try:
+            lines = llm.ask_json(SUBTITLE_SYSTEM % lang_name(target), json.dumps({"lines": texts}, ensure_ascii=False),
+                                 Subtitles).lines
+            if len(lines) == len(texts) and all(s.strip() for s in lines):
+                return lines
+        except ProviderError:
+            pass
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(lambda t: sarvam.translate(t, target), texts))
 
 
 # ---------------------------------------------------------------- call outcomes & recovery
@@ -1453,6 +1571,9 @@ def _dial(db: DB, task: Task, user: User, call: CallAttempt, resuming: bool) -> 
     return call
 
 
+FILLER = re.compile(r"<[a-z]{1,12}>[,.]?\s*", re.I)  # "<uh>, " and the like, as Sarvam's transcript writes a pause
+
+
 def live_result(db: DB, task: Task, user: User, call: CallAttempt, payload: dict) -> bool:
     """Sarvam's report of how a real call went. Returns True when it left a conversation for Kuroko to read."""
     status = payload.get("status")
@@ -1468,7 +1589,8 @@ def live_result(db: DB, task: Task, user: User, call: CallAttempt, payload: dict
                      or task.recipient_language or "en-IN")
     lines = []
     for said in payload.get("interaction_transcript") or []:
-        text = str(said.get("text") or said.get("en_text") or "").strip() if isinstance(said, dict) else ""
+        text = str(said.get("text") or said.get("en_text") or "") if isinstance(said, dict) else ""
+        text = FILLER.sub("", text).strip()
         if text and said.get("role") in ("agent", "user"):
             spoken = voice.LANGUAGE_CODES.get(str(said.get("language") or "").strip().lower())
             lines.append(("agent" if said["role"] == "agent" else "recipient", text[:2000],
@@ -1501,7 +1623,8 @@ English or in the Indian language that was spoken, and its lines are numbered: A
 is the person who was called. Return ONLY JSON: {"updates": [{"key", "status", "value", "evidence", "line",
 "contradicts_previous"}], "signals": {"stop_requested", "do_not_call", "not_convenient", "callback_at",
 "wrong_person", "cannot_help", "unsupported_language", "readback_confirmed", "commitment_requested"},
-"recipient_language", "recipient_question", "promise", "promised_at", "asked_again", "read_back"}.
+"recipient_language", "recipient_question", "promise", "promised_at", "asks": [{"line", "key"}], "asked_again",
+"read_back"}.
 updates: one per required item the call dealt with, judged by where things stood at the END of the call (a
 later answer replaces an earlier one). status: "confirmed" = specific and definite and satisfies the item's
 description; "estimate" = specific but approximate ("about 20 minutes"); "uncertain" = vague, evasive or not
@@ -1509,7 +1632,10 @@ enough for the description; "refused" = they declined to answer it or said they 
 answer to ANOTHER item made this one impossible to ask (nothing is free, so there is nothing to book), value null.
 A clear "no" is a confirmed answer, never refused or skipped: "No, he is fully booked tomorrow" settles whether
 there is a free slot, with value "No: fully booked tomorrow". value: the
-normalized answer in English with units. evidence: THEIR words that gave it, copied from the transcript (short).
+answer in English with units, keeping every specific they gave for it: which time or slot, a token or reference
+number, a name, an amount, what to bring, when to come. If they did the thing during the call (booked it, noted
+it down, reserved it), say so and for what, like "Booked on this call: 6:30 PM tomorrow, token 12; come 10
+minutes early". evidence: THEIR words that gave it, copied from the transcript (short).
 line: the number of that line of theirs. contradicts_previous: false. Never invent answers. Only THEM can answer
 an item: something only the ASSISTANT said is not an answer. Omit items the call never reached.
 signals: judged over the whole call. readback_confirmed: true or false only if the assistant read the answers
@@ -1518,11 +1644,67 @@ book, sign or share personal data, else null. not_convenient: they said it was a
 callback_at / promised_at: absolute ISO-8601 with UTC offset (convert relative times using now).
 recipient_language: null. recipient_question: null. promise: one short English sentence for something they
 commit to do AFTER this call (come, deliver, call back, send), with the most specific time they gave, else null.
+Something the REQUESTER has to do (come at 6:30, arrive early, bring a paper) is not a promise: null for both.
 asked_again: go through the ASSISTANT lines one by one and list the number of every line that presses for a
 clearer or more specific answer to something it had already asked, because THEIR reply just before it was vague,
 partial or beside the point (they say "he should be around in the morning", the assistant then asks "which time
 exactly?": that second question counts). A first question on a new item does not count. [] if none.
+asks: go through the ASSISTANT lines after its opening line and give one entry for every line that asks THEM a
+question about a required item: "line" is its number, "key" the key of the item it is trying to get. Go by what
+the line is trying to find out, not by its wording: "is any slot free tomorrow evening?" and then "could you
+check if there is a slot?" are both about the same item, so both entries carry the same key. A line that asks
+about two items gets two entries. "key" is null when the line asks about something that is no required item.
+The read-back line and thanks are not entries.
 read_back: the number of the ASSISTANT line that repeats the answers back to check them, else null."""
+
+
+OUTCOME_SYSTEM = """You read a finished phone call that an AI assistant made for a requester. ASSISTANT is the AI,
+THEM is the person who was called. Return ONLY JSON: {"done": "...", "to_know": ["..."]}.
+done: if THEM did something for the requester during the call itself (booked a slot, reserved a table, put a name
+on a list, noted an order), one short English sentence saying exactly what, with the time, the date and any number
+they gave, like "They booked 6:30 PM tomorrow for Zeel, token number 12". null if they only gave information, or
+only offered to do it.
+to_know: up to 3 other things THEM said that the requester has to act on: a number or name to quote, what to bring,
+when to come, a deadline, a price. Short English phrases. Leave out anything "done" already says, the plain answers
+to the questions in "asked", and everything only the ASSISTANT said. [] if there is nothing.
+Never invent: every detail must be in THEIR lines."""
+OUTCOME_KEEP = 0.5  # how sure Prism must be that they said it; true notes score about 0.97 and made-up ones 0.02
+
+
+def _outcome(db: DB, task: Task, user: User, turns: list[Turn]) -> list[str]:
+    """What the person did or said beyond the planned questions: "They booked 6:30 PM tomorrow, token number 12".
+
+    A report that holds only the answers to the questions loses exactly this, and it is what the requester acts
+    on. It is a reading of its own, because asked for inside the long review it came back on some calls and not
+    on others. Sarvam Prism then checks every note against their own lines, and a note it does not find there
+    is dropped: nothing is guessed."""
+    numbered = "\n".join(f"{n}. {'ASSISTANT' if t.speaker == 'agent' else 'THEM'}: {t.text}"
+                         for n, t in enumerate(turns, 1))
+    try:
+        o = llm.ask_json(OUTCOME_SYSTEM, json.dumps({
+            "requester": user.display_name, "asked": [i["description"] for i in task.required_info],
+            "transcript": numbered}, ensure_ascii=False), Outcome)
+    except ProviderError as e:
+        log(db, task, "agent", "outcome_skipped", reason=e.message[:200])
+        return []
+    done = " ".join(o.done.split()) if o.done and o.done.strip() else None
+    notes = ([done] if done else []) + [n for n in o.to_know[:3] if not (done and _covered(n, done))]
+    if not notes or config.LLM_MODE == "mock":
+        return notes
+    talk = "\n".join(f"{'ASSISTANT' if t.speaker == 'agent' else 'THEM'}: {t.text}" for t in turns[-60:])
+    try:
+        said = sarvam.decide({"phone_call": talk}, {f"n{i}": {"type": "noul", "instructions": (
+            f"Did THEM (the person who was called, not the ASSISTANT) say or do this during the call: \"{note}\"? "
+            "Yes only if their own lines say it, with the same time, number or thing.")}
+            for i, note in enumerate(notes)})
+        sure = [(said.get(f"n{i}") or {}).get("noul") for i in range(len(notes))]
+    except (ProviderError, AttributeError, TypeError) as e:
+        log(db, task, "agent", "outcome_unchecked", reason=str(getattr(e, "message", e))[:200])
+        return notes  # like an answer Prism could not score: kept as the model read it
+    kept = [n for n, p in zip(notes, sure) if p is None or p >= OUTCOME_KEEP]
+    if len(kept) < len(notes):
+        log(db, task, "agent", "outcome_dropped", notes=[n for n in notes if n not in kept])
+    return kept
 
 
 def review_live_call(db: DB, task: Task, user: User):
@@ -1547,7 +1729,45 @@ def review_live_call(db: DB, task: Task, user: User):
                 if last or not e.retryable:
                     raise
         _score_review(db, task, a, turns)
+        _remember_also(task, _outcome(db, task, user, turns))
     _apply_review(db, task, user, call, a, turns)
+
+
+def _loose(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s:]", " ", text.lower()).split())
+
+
+SMALL_WORDS = {"a", "an", "the", "is", "are", "of", "to", "for", "at", "and", "with"}
+
+
+def _covered(note: str, by: str) -> bool:
+    """True when `by` already says everything in `note` ("Token number is 12" after "...token number 12")."""
+    return set(_loose(note).split()) - SMALL_WORDS <= set(_loose(by).split())
+
+
+def _asked_again(a: CallReview, turns: list[Turn], keys: set[str]) -> set[int]:
+    """The assistant lines that asked for something a second time.
+
+    Worked out from which item each question was about: a line counts when everything it asks for had already
+    been asked on an earlier line. The model names the item of a question far more reliably than it lists the
+    "asked again" lines outright (on the same call it gave none, or the wrong one); that list is used only when
+    it named no items at all."""
+    agent = [n for n, t in enumerate(turns, 1) if t.speaker == "agent"]
+    about: dict[int, set[str]] = {}
+    for x in a.asks:
+        if x.line in agent[1:] and x.key in keys and x.line != a.read_back:
+            about.setdefault(x.line, set()).add(x.key)
+    if not about:
+        return {n for n in a.asked_again if n in agent}
+    # A question that comes after the item's answer is not pressing for a clearer one: it is something new that
+    # the model filed under the nearest item ("how do I book one of these?" under "which times are free").
+    answered = {u.key: u.line for u in a.updates if u.status in ("confirmed", "estimate") and u.line}
+    seen, again = set(), set()
+    for line in sorted(about):
+        if about[line] <= seen and any(answered.get(k, line + 1) > line for k in about[line]):
+            again.add(line)
+        seen |= about[line]
+    return again
 
 
 def _score_review(db: DB, task: Task, a: CallReview, turns: list[Turn]):
@@ -1628,6 +1848,8 @@ def _apply_review(db: DB, task: Task, user: User, call: CallAttempt, a: CallRevi
         item["status"] = u.status
         item["value"] = None if u.status == "skipped" else u.value if u.value is not None else item.get("value")
         item["evidence"], item["confidence"] = u.evidence, u.confidence
+        if u.line in theirs and u.evidence and _loose(u.evidence) not in _loose(turns[u.line - 1].text):
+            item["evidence"] = turns[u.line - 1].text[:300]  # a quote is their words as spoken, never a retelling
         line = u.line if u.line in theirs else theirs[-1] if theirs else None
         if line:
             heard.setdefault(line, []).append({"key": u.key, "status": u.status, "confidence": u.confidence,
@@ -1635,9 +1857,10 @@ def _apply_review(db: DB, task: Task, user: User, call: CallAttempt, a: CallRevi
 
     # What the bar in the call report is drawn from: which lines asked again, read back, or gave an answer.
     spoke = [t for t in turns if t.speaker == "agent"]
+    again = _asked_again(a, turns, set(items))
     for n, t in enumerate(turns, 1):
         if t.speaker == "agent":
-            t.intent = "clarify" if n in a.asked_again else "verify" if n == a.read_back else "ask"
+            t.intent = "verify" if n == a.read_back else "clarify" if n in again else "ask"
     if spoke and spoke[0].intent == "ask":
         spoke[0].intent = "open"
     for line in sorted({*heard, *theirs[-1:]}):
@@ -1647,7 +1870,8 @@ def _apply_review(db: DB, task: Task, user: User, call: CallAttempt, a: CallRevi
 
     code = voice.LANGUAGE_CODES.get(str(live.get("spoken") or "").strip().lower())
     if code:  # the agent reports the language the person actually spoke
-        _switch_language(db, task, code, "detected")
+        first = next((t for t in turns if t.language == code), None)  # where the call turned to it
+        _switch_language(db, task, code, "detected", first.id if first else None)
     c = db.get(Contact, task.contact_id) if task.contact_id else None
     if c and task.recipient_language_confirmed:
         c.language = task.recipient_language

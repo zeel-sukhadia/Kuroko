@@ -30,6 +30,8 @@ class FakeLLM:
         self.reviews: list[dict] = []   # CallReview of a whole real call, read from its transcript
         self.composed: list[dict] = []  # (language, instruction) of each agent utterance
         self.summaries: list[str] = []
+        self.summary_facts: list[dict] = []  # what each summary was written from
+        self.outcomes: list[dict] = []  # what the person did or said beyond the questions on a real call
         self.fail_next = 0
 
     def ask_json(self, system, user, schema):
@@ -44,13 +46,17 @@ class FakeLLM:
             import json
             self.reviewed = json.loads(user)
             return schema.model_validate(self.reviews.pop(0))
+        if schema is engine.Outcome:
+            return engine.Outcome.model_validate(self.outcomes.pop(0) if self.outcomes else {})
         if schema is engine.Utterance:
             import json
             instruction = json.loads(user)["instruction"]
             self.composed.append({"system": system, "instruction": instruction})
             return engine.Utterance(text=f"[agent] {instruction[:60]}")
         if schema is engine.Summary:
+            import json
             self.summaries.append(system)
+            self.summary_facts.append(json.loads(user))
             return engine.Summary(summary="summary in requester language")
         raise AssertionError(schema)
 

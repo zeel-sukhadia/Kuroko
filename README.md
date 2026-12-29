@@ -53,10 +53,10 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 |---|---|---|
 | **Saaras** (`saaras:v4`) | Hears your spoken request, and the other person's replies in whatever language they speak (auto-detect) | `backend/app/sarvam.py`: `transcribe` |
 | **Sarvam 105B** (`sarvam-105b`) | Plans the call and judges every answer, with reasoning on and strict JSON output | `backend/app/llm.py`: `ask_json` |
-| **Sarvam 105B** (`sarvam-105b-conversations`) | Writes what Kuroko says next, and the final report | `backend/app/llm.py`: `ask_json` |
+| **Sarvam 105B** (`sarvam-105b-conversations`) | Writes what Kuroko says next, the subtitles and the final report | `backend/app/llm.py`: `ask_json` |
 | **Sarvam Prism** (`sarvam-prism`) | A second opinion on every answer: grades the other person's exact words as clear, approximate, vague or refused, with a calibrated confidence you see in the report. A vague answer is asked again, never passed on. Also re-checks the planner when it turns a request down | `backend/app/sarvam.py`: `decide`; `backend/app/engine.py`: `score_answers`, `refusal_looks_wrong` |
 | **Bulbul** (`bulbul:v3`) | Speaks Kuroko's lines and reads you the result, in 11 languages | `backend/app/sarvam.py`: `synthesize` |
-| **Mayura** (`mayura:v1`) | Detects the language the other person answers in, so the call switches to it; subtitles in your own language under every line | `backend/app/sarvam.py`: `identify_language`, `translate` |
+| **Mayura** (`mayura:v1`) | Detects the language the other person answers in, so the call switches to it; puts each planned question into your language; writes the subtitles whenever 105B cannot | `backend/app/sarvam.py`: `identify_language`, `translate` |
 | **Sarvam Voice Agents** (Instant Outbound) | Places the real phone call once a phone number is connected, and sends back the outcome and transcript. Run on a real number once so far (a Gujarati call) | `backend/app/voice.py`; `backend/app/engine.py`: `_dial`, `live_result`, `review_live_call` |
 
 **Sarvam is the whole pipeline, not one call.** A single task uses the products in this order:
@@ -64,7 +64,7 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 1. **Saaras** turns your spoken request into text.
 2. **Sarvam 105B** works out the goal and the questions to ask. **Sarvam Prism** double-checks the plan when 105B turns a request down.
 3. You approve. **Bulbul** speaks Kuroko's opening line, or **Sarvam Voice Agents** rings the real phone.
-4. **Saaras** hears each reply and **Mayura** detects its language, so the call switches to it and you get subtitles in your own.
+4. **Saaras** hears each reply and **Mayura** detects its language, so the call switches to it. **Sarvam 105B** writes subtitles in your language, reading the lines together so each one is understood in context.
 5. **Sarvam 105B** judges each answer and **Sarvam Prism** grades the person's exact words. A vague answer is asked again.
 6. **Sarvam 105B** writes the report in your language and **Bulbul** reads it to you.
 
@@ -72,7 +72,7 @@ It's a goal-driven task engine, not a script for one scenario. Asking a bus cond
 
 Ten Indian languages and English work for both sides of the call. You pick your own language once. You never pick the other person's: Kuroko starts with its best guess and switches to whatever they answer in.
 
-| Language | Code | Speak or type your request (Saaras) | Kuroko's voice on the call (Bulbul) | Subtitles and report in it (Mayura, 105B) |
+| Language | Code | Speak or type your request (Saaras) | Kuroko's voice on the call (Bulbul) | Subtitles and report in it (105B, Mayura) |
 |---|---|---|---|---|
 | हिन्दी Hindi | `hi-IN` | Yes | Yes | Yes |
 | ગુજરાતી Gujarati | `gu-IN` | Yes | Yes | Yes |
